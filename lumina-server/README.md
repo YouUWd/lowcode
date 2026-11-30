@@ -4,7 +4,7 @@
 
 ![NestJS](https://img.shields.io/badge/NestJS-11.0.1-E0234E?style=for-the-badge&logo=nestjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-In--Memory-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-File--backed-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
 ![Knex.js](https://img.shields.io/badge/Knex.js-3.2.9-orange?style=for-the-badge)
 
 **企业级低代码平台后端服务 - 动态查询引擎 + 列级权限控制**
@@ -41,7 +41,7 @@ Lumina Backend 是一个基于 NestJS 的企业级低代码平台后端服务，
 - 🔍 **动态查询引擎** - 通过 JSON 配置生成复杂 SQL 查询
 - 🔒 **列级权限控制** - 细粒度的字段级访问控制 (CLS)
 - 🔄 **混合计算架构** - Backend 下推 + Frontend 上拉
-- 📊 **预置业务模块** - HR、系统日志等开箱即用模块
+- 📊 **示例业务模块** - 当前初始化脚本提供订单、客户、明细和标签演示数据
 - 🚀 **高性能缓存** - 内存缓存 + 数据库持久化
 - 🛡️ **类型安全** - 完整的 TypeScript 类型定义
 
@@ -53,7 +53,7 @@ Lumina Backend 是一个基于 NestJS 的企业级低代码平台后端服务，
 
 ```typescript
 // 通过模块 ID 自动生成查询
-GET /api/query/MOD-HR-EMP
+GET /api/query/order
 
 // 自动处理:
 // ✓ 多表 JOIN
@@ -66,8 +66,8 @@ GET /api/query/MOD-HR-EMP
 
 ```typescript
 // 权限节点格式: {entity}.{fieldName}.{operationType}
-"hr_employee_base.emp_no.SELECT"
-"hr_payroll_result.net_amount.SELECT"
+"orders.order_no.READ"
+"orders.amount.READ"
 
 // 默认拒绝策略 (Whitelist)
 // 只有显式授权的字段才能访问
@@ -83,12 +83,9 @@ GET /api/query/MOD-HR-EMP
 | `ASSEMBLE_FRACTION` | 分数格式化 | `ASSEMBLE_FRACTION(50, 100)` → "50 / 100" |
 | `ASSEMBLE_PERF_SUMMARY` | 绩效汇总 | `ASSEMBLE_PERF_SUMMARY(95, 'A')` → "95 (A)" |
 
-### 4. 预置业务模块
+### 4. 示例业务数据
 
-- **MOD-SYS-LOG** - 系统操作日志
-- **MOD-HR-ORG** - 组织架构管理
-- **MOD-HR-EMP** - 员工档案管理
-- **MOD-HR-PAY** - 薪酬结算管理
+当前 SQL 初始化脚本提供订单、客户档案、订单明细、标签及关联数据，模块和数据表定义见 `sql/init_config.sql`、`sql/init_business.sql`。
 
 ---
 
@@ -98,7 +95,7 @@ GET /api/query/MOD-HR-EMP
 - **NestJS 11.0.1** - 渐进式 Node.js 框架
 - **TypeScript 5.7.3** - 类型安全的 JavaScript 超集
 - **Knex.js 3.2.9** - SQL 查询构建器
-- **Better-SQLite3 11.10.0** - 高性能 SQLite 驱动
+- **sqlite3 6.x** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
 
 ### 开发工具
 - **ESLint** - 代码质量检查
@@ -135,11 +132,11 @@ npm run start:dev
 # 获取所有模块列表
 curl http://localhost:3001/api/modules
 
-# 查询员工数据
-curl http://localhost:3001/api/query/MOD-HR-EMP
+# 查询订单模块数据
+curl http://localhost:3001/api/query/order
 
 # 获取权限配置
-curl http://localhost:3001/api/permissions/config
+curl http://localhost:3001/api/permissions/module/order
 ```
 
 ---
@@ -164,11 +161,11 @@ GET /api/modules
 ```json
 [
   {
-    "id": "MOD-HR-EMP",
-    "name": "员工核心档案",
-    "desc": "维护员工基础信息、教育经历及生命周期",
-    "entity": "hr_employee_base",
-    "count": 8,
+    "id": "order",
+    "name": "订单模块",
+    "desc": "包含订单主表、订单明细从表及标签多对多关联的演示模块",
+    "entity": "orders",
+    "count": 4,
     "active": true
   }
 ]
@@ -181,17 +178,18 @@ GET /api/modules/:id
 ```
 
 **参数**:
-- `id` - 模块 ID (例如: `MOD-HR-EMP`)
+- `id` - 模块 ID (例如: `order`)
 
 **响应示例**:
 ```json
 {
-  "primaryEntity": {
-    "name": "hr_employee_base",
-    "desc": "员工基础信息表"
-  },
-  "entities": [...],
-  "mappings": [...]
+  "id": "order",
+  "name": "订单模块",
+  "description": "包含订单主表、订单明细从表及标签多对多关联的演示模块",
+  "mainTable": { "tableName": "orders", "fields": ["..."] },
+  "subTables": ["..."],
+  "joinTables": ["..."],
+  "relations": ["..."]
 }
 ```
 
@@ -210,12 +208,8 @@ GET /api/query/:moduleId
   "success": true,
   "data": [
     {
-      "empNo": "EMP001",
-      "fullNameEng": "John Doe",
-      "idNumber": "110***1234",
-      "empType": "正式员工",
-      "deptName": "技术部",
-      "empStatus": "在职"
+      "id": 1,
+      "order_no": "20240101001"
     }
   ],
   "count": 1
@@ -227,14 +221,13 @@ GET /api/query/:moduleId
 #### 4. 设置权限配置
 
 ```http
-POST /api/permissions/config
+POST /api/permissions/module/order
 Content-Type: application/json
 
 {
   "permissions": [
-    "hr_employee_base.emp_no.SELECT",
-    "hr_employee_base.first_name.SELECT",
-    "hr_payroll_result.net_amount.SELECT"
+    "orders.order_no.READ",
+    "orders.status.READ"
   ]
 }
 ```
@@ -251,33 +244,31 @@ Content-Type: application/json
 #### 5. 获取权限配置
 
 ```http
-GET /api/permissions/config
+GET /api/permissions/module/order
 ```
 
 **响应示例**:
 ```json
 {
   "success": true,
-  "permissions": [
-    "hr_employee_base.emp_no.SELECT",
-    "hr_employee_base.first_name.SELECT"
-  ],
-  "permissionCount": 2,
-  "status": "部分字段允许"
+  "moduleId": "order",
+  "permissions": ["orders.order_no.READ"],
+  "count": 1
 }
 ```
 
 #### 6. 检查单个权限
 
 ```http
-GET /api/permissions/check?entity=hr_employee_base&fieldName=emp_no&operationType=SELECT
+GET /api/permissions/module/order/check?entity=orders&fieldName=order_no&operationType=READ
 ```
 
 **响应示例**:
 ```json
 {
   "success": true,
-  "permissionNode": "hr_employee_base.emp_no.SELECT",
+  "moduleId": "order",
+  "permissionNode": "orders.order_no.READ",
   "hasPermission": true
 }
 ```
@@ -285,7 +276,7 @@ GET /api/permissions/check?entity=hr_employee_base&fieldName=emp_no&operationTyp
 #### 7. 清空权限配置
 
 ```http
-POST /api/permissions/clear
+POST /api/permissions/module/order/clear
 ```
 
 **响应示例**:
@@ -321,7 +312,7 @@ POST /api/permissions/clear
 ┌──────────────▼──────────────────────────┐
 │      Data Access Layer                  │
 │  (DatabaseService, Knex.js)             │
-│  - SQLite In-Memory Database            │
+│  - SQLite File Databases                │
 │  - Query Building                       │
 │  - Data Persistence                     │
 └─────────────────────────────────────────┘
@@ -384,39 +375,22 @@ lumina-server/
 
 ### 核心表结构
 
-#### 元数据表
-- `_table_comments` - 表注释
-- `_column_comments` - 字段注释
+#### 配置库表
+- `module_meta`、`datasource_meta`、`table_meta`、`module_table_meta` - 模块、数据源和表配置
+- `field_meta`、`relation`、`relation_field_meta` - 字段和关系配置
+- `role`、`field_permission` - 角色与字段权限种子模型
+- `sys_approval_chain_config`、`sys_approval_instance`、`sys_approval_task`、`sys_approval_log` - 审批流程
 
-#### 系统表
-- `sys_operation_log` - 操作日志
-- `sys_user` - 系统用户
-- `sys_permission_config` - 权限配置
-
-#### HR 业务表
-- `hr_organization` - 组织架构
-- `hr_employee_base` - 员工基础信息
-- `hr_emp_job` - 员工岗位信息
-- `hr_emp_personal` - 员工个人信息
-- `hr_payroll_result` - 薪酬结算结果
-- `hr_salary_structure` - 薪资结构
-- 更多...
+#### 业务演示表
+- `orders` - 订单主表
+- `order_items` - 订单明细
+- `customer_profiles` - 客户档案
+- `tags` - 标签
+- `order_tags` - 订单与标签关联表
 
 ### 权限配置表
 
-```sql
-CREATE TABLE sys_permission_config (
-  id INTEGER PRIMARY KEY,
-  permission_node VARCHAR UNIQUE,      -- 权限节点
-  entity VARCHAR,                      -- 表名
-  field_name VARCHAR,                  -- 字段名
-  operation_type VARCHAR,              -- 操作类型
-  description VARCHAR,                 -- 描述
-  enabled BOOLEAN DEFAULT true,        -- 是否启用
-  created_at TIMESTAMP,
-  updated_at TIMESTAMP
-);
-```
+> 注意：初始化 SQL 定义的是 `field_permission` 表，而部分权限服务实现访问 `sys_permission_config`。当前源码与建库脚本存在 schema 不一致，新增权限功能前应先核验实际数据库结构。
 
 ---
 
@@ -435,9 +409,9 @@ CREATE TABLE sys_permission_config (
 {entity}.{fieldName}.{operationType}
 
 示例:
-- hr_employee_base.emp_no.SELECT        # 允许读取员工编号
-- hr_payroll_result.net_amount.SELECT   # 允许读取实发工资
-- hr_employee_base.first_name.UPDATE    # 允许更新名字
+- orders.order_no.READ                  # 订单号读取节点示例
+- orders.amount.READ                    # 金额读取节点示例
+- orders.remark.UPDATE                  # 备注更新节点示例
 ```
 
 ### 权限检查流程
@@ -468,22 +442,21 @@ if (mappings.length === 0) {
 ### 使用示例
 
 ```bash
-# 1. 设置权限 - 只允许访问员工编号和姓名
-curl -X POST http://localhost:3001/api/permissions/config \
+# 1. 为订单模块配置字段权限
+curl -X POST http://localhost:3001/api/permissions/module/order \
   -H "Content-Type: application/json" \
   -d '{
     "permissions": [
-      "hr_employee_base.emp_no.SELECT",
-      "hr_employee_base.first_name.SELECT",
-      "hr_employee_base.last_name.SELECT"
+      "orders.order_no.READ",
+      "orders.status.READ"
     ]
   }'
 
-# 2. 查询员工数据 - 只返回有权限的字段
-curl http://localhost:3001/api/query/MOD-HR-EMP
+# 2. 查询订单示例数据
+curl http://localhost:3001/api/query/order
 
 # 3. 清空权限 - 拒绝所有访问
-curl -X POST http://localhost:3001/api/permissions/clear
+curl -X POST http://localhost:3001/api/permissions/module/order/clear
 ```
 
 ---
@@ -525,7 +498,7 @@ npm run lint -- --fix
 
 ```typescript
 {
-  id: 'MOD-CUSTOM',
+  id: 'custom',
   name: '自定义模块',
   desc: '模块描述',
   entity: 'custom_table',
@@ -581,15 +554,15 @@ npm run test:e2e
 curl http://localhost:3001/api/modules
 
 # 测试查询功能
-curl http://localhost:3001/api/query/MOD-HR-EMP
+curl http://localhost:3001/api/query/order
 
 # 测试权限设置
-curl -X POST http://localhost:3001/api/permissions/config \
+curl -X POST http://localhost:3001/api/permissions/module/order \
   -H "Content-Type: application/json" \
-  -d '{"permissions": ["hr_employee_base.emp_no.SELECT"]}'
+  -d '{"permissions": ["orders.order_no.READ"]}'
 
 # 测试权限过滤
-curl http://localhost:3001/api/query/MOD-HR-EMP
+curl http://localhost:3001/api/query/order
 ```
 
 ---
@@ -608,19 +581,15 @@ npm run start:prod
 
 ### 环境变量
 
-创建 `.env` 文件:
+服务端读取以下环境变量；SQLite 文件路径基于启动工作目录下的 `data/`，建库脚本从 `sql/` 加载：
 
 ```env
 # 服务器配置
 PORT=3001
 HOST=0.0.0.0
 
-# 数据库配置 (生产环境使用持久化数据库)
-DB_CLIENT=better-sqlite3
-DB_FILENAME=:memory:
-
-# 日志级别
-LOG_LEVEL=log
+# 启动时重建数据库文件（会删除 data/config.db 和 data/business.db）
+DB_REBUILD_ON_START=false
 ```
 
 ### Docker 部署
@@ -653,23 +622,9 @@ docker run -p 3001:3001 lumina-backend
 
 ## ❓ 常见问题
 
-### Q: 如何切换到持久化数据库?
+### Q: 数据库是否为内存数据库?
 
-A: 修改 `app.module.ts` 中的 Knex 配置:
-
-```typescript
-KnexModule.forRoot({
-  config: {
-    client: 'pg', // 或 'mysql', 'mssql'
-    connection: {
-      host: 'localhost',
-      user: 'your_user',
-      password: 'your_password',
-      database: 'lumina_db'
-    }
-  }
-})
-```
+A: 当前服务使用 `data/config.db` 和 `data/business.db` 两个文件型 SQLite 数据库。`DB_REBUILD_ON_START=true` 会在启动时删除这两个文件并重新执行初始化脚本，请勿对需要保留的数据启用。
 
 ### Q: 如何添加用户认证?
 
@@ -681,7 +636,7 @@ npm install @nestjs/passport @nestjs/jwt passport passport-jwt
 
 ### Q: 权限配置丢失怎么办?
 
-A: 权限存储在 `sys_permission_config` 表中。如果使用内存数据库，重启后会丢失。生产环境请使用持久化数据库。
+A: 初始化 SQL 定义了 `field_permission` 权限表，但部分权限服务代码使用 `sys_permission_config` 表名。使用前请核对运行时 schema 与服务代码的一致性。当前 SQLite 数据库为文件存储，正常重启不会自动清空。
 
 ### Q: 如何优化查询性能?
 
@@ -728,9 +683,9 @@ KnexModule.forRoot({
 ### v1.0.0 (2026-04-25)
 - ✅ 初始版本发布
 - ✅ 动态查询引擎
-- ✅ 4 个预置业务模块
+- ✅ 订单示例业务数据与动态模块配置
 - ✅ 5 个数据转换函数
-- ✅ SQLite 内存数据库
+- ✅ 双 SQLite 文件数据库（配置库与业务库）
 
 ---
 

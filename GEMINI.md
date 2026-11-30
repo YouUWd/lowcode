@@ -1,86 +1,60 @@
 # GEMINI.md - Lumina 项目上下文
 
 ## 项目概述
-**Lumina** 是一个企业级低代码平台，具有动态查询引擎和细粒度的列级安全 (CLS) 控制。项目目前处于多栈状态，正在从 NestJS/TypeScript 架构迁移到 Spring Boot 3/Java，同时维护 Vue 3 前端并与基于 Laravel 的 HR API 集成。
+
+Lumina 当前是一个全栈低代码平台项目，由 NestJS/TypeScript 后端和 Vue 3 前端组成。数据层使用 Knex 与两份 SQLite 数据库（配置库、业务库）。
 
 ### 核心组件
-1.  **`lumina-server/` (NestJS 后端)**:
-    -   **用途**: 提供动态 SQL 生成和数据转换的核心后端服务。
-    -   **技术栈**: NestJS 11, TypeScript, Knex.js, Better-SQLite3。
-    -   **关键特性**: 列级权限控制、混合计算（SQL 下推 + BFF 上拉）以及预置的 HR/系统模块。
-2.  **`lumina-vue/` (Vue 前端)**:
-    -   **用途**: Lumina 平台的管理和配置界面。
-    -   **技术栈**: Vue 3, Vite, TailwindCSS, Lucide Vue。
-    -   **关键特性**: 模块配置、权限矩阵管理和数据聚合设置。
-3.  **`php/jiuding-hr-manage-api/` (Laravel API)**:
-    -   **用途**: 并行/遗留的 HR 管理 API。
-    -   **技术栈**: PHP 8.1, Laravel 10, GatewayWorker (WebSocket)。
-4.  **`doc/` & `TRANSFER.md`**:
-    -   包含架构设计以及从 NestJS/Knex 迁移到 **Spring Boot 3 + JDK 21 + jOOQ** 的现行迁移计划。
 
----
+1. **`lumina-server/`（NestJS 后端）**
+   - 提供动态查询、数据写入、模块/表/字段元数据、列级权限、ER 图和审批工作流 API。
+   - 技术栈：NestJS 11、TypeScript、Knex、SQLite3。
+2. **`lumina-vue/`（Vue 前端）**
+   - 提供数据中心、模块配置、字段权限、工作流和 ER 图界面。
+   - 技术栈：Vue 3、Vite、Vue Router、Element Plus、Tailwind CSS。
+3. **`doc/`**
+   - 产品需求、系统架构、API、数据库和工作流设计文档。
 
-## 🚀 构建与运行
+## 构建与运行
 
-### lumina-server (NestJS)
+### lumina-server
+
 ```bash
 cd lumina-server
 npm install
-npm run start:dev  # 启动于 http://localhost:3001
-npm run build      # 验证 TypeScript 合规性
-npm run test       # 运行 Jest 单元测试
+npm run start:dev
+npm run build
+npm test
 ```
 
-### lumina-vue (Vite)
+服务默认监听 `http://localhost:3001`。启动工作目录需要能定位 `sql/` 和 `data/`。
+
+### lumina-vue
+
 ```bash
 cd lumina-vue
 npm install
-npm run dev        # 启动开发服务器
-npm run build      # 生产环境构建
+npm run dev
+npm run build
 ```
 
-### php/jiuding-hr-manage-api (Laravel)
-```bash
-cd php/jiuding-hr-manage-api
-composer install
-php artisan serve
-```
+前端 API 客户端当前固定指向 `http://localhost:3001/api`。
 
----
+## 架构与开发规范
 
-## 🏗️ 架构与规范
+### 后端
 
-### Lumina Server (NestJS)
--   **架构**: 三层设计：
-    -   **API 层**: `EngineController`, `PermissionsController`, `ModulesController`。
-    -   **业务逻辑层**: `EngineService` (查询生成), `ModulesService` (元数据), `PermissionsService` (列级安全)。
-    -   **数据访问层**: `DatabaseService` (Knex/SQLite)。
--   **权限控制 (CLS)**:
-    -   节点格式: `{entity}.{fieldName}.{operationType}` (例如: `hr_employee_base.emp_no.SELECT`)。
-    -   策略: 默认拒绝 (白名单机制)。
--   **转换函数**: 支持 `CONCAT`, `DICT_MAP`, `MASK_SENSITIVE`, `ASSEMBLE_FRACTION`, `ASSEMBLE_PERF_SUMMARY`。
-
-### Java 迁移计划 (`TRANSFER.md`)
--   **目标技术栈**: Spring Boot 3.2+, JDK 21, jOOQ, SQLite。
--   **核心策略**: 将 Knex 查询构建器逻辑直接移植到 jOOQ 类型安全的 SQL 构建器中。
+- 功能模块按 `engine`、`modules`、`permissions`、`metadata`、`diagram`、`workflow` 组织，主要采用 Controller → Service → Knex 访问。
+- `database` 模块提供 `CONFIG_DB` 与 `BUSINESS_DB` 两个连接。
+- 新增或修改字段、表关系和业务接口时，检查 SQL 初始化脚本、模块元数据和权限配置的一致性。
+- `DB_REBUILD_ON_START=true` 会删除配置库和业务库文件；开发时谨慎使用。
 
 ### 前端
--   **样式**: Vanilla CSS 与 TailwindCSS 结合使用。
--   **状态管理**: 为原型设计和集成使用了 Mock/集中式 store。
 
----
+- 页面按 Vue Router 路由组织，API 调用集中在 `src/api/`，状态逻辑集中在 `src/store/`。
+- 修改页面或接口时同步检查调用方的请求参数、响应结构和错误处理。
 
-## 📂 关键文件与目录
--   `TRANSFER.md`: NestJS 到 Spring Boot 迁移的关键指南。
--   `doc/java-migration/`: 新 Java 后端的详细需求和设计。
--   `lumina-server/src/engine/engine.service.ts`: 动态查询生成的业务核心逻辑。
--   `lumina-server/src/permissions/permissions.service.ts`: 列级安全 (CLS) 的实现。
--   `lumina-vue/src/components/`: 可复用的低代码配置组件。
+## 重要事实边界
 
----
-
-## 🛠️ 开发指南
-1.  **严格类型**: 始终使用 TypeScript 严格模式。对于 `transformerEnv`，请使用 `as const` 断言。
-2.  **Async/Await**: 确保所有数据库操作和权限加载都已正确使用 await。
-3.  **权限先行**: 在添加新模块或字段时，确保已定义相应的权限节点。
-4.  **微创修改**: 修改 `lumina-server` 时，除非是在执行 Java 迁移，否则请保持与现有 NestJS 模式的一致性。
+- 当前数据初始化脚本包含订单演示数据；旧文档中的 HR 模块描述可能与现有源码/数据库不一致，新增功能前请核对实际实现。
+- 工作流相关说明以当前 NestJS 源码和 SQLite 初始化脚本为准。

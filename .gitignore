@@ -45,3 +45,9 @@
 
 # ui
 ui/
+
+#github
+.github/
+
+#database
+*/*.db

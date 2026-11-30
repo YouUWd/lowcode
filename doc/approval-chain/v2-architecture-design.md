@@ -2,7 +2,7 @@
 
 ## 一、 重构背景与终极目标
 
-在 Lumina PHP 遗留系统中，审批流引擎与业务数据高度耦合（业务表强依赖 `status_group`、引擎直接修改业务库），导致系统极难维护且无法扩展新业务。
+本文记录 NestJS + Knex 工作流引擎的设计方向；其中的场景性描述应以当前源码和 SQLite schema 为准。
 
 **v2.0 终极目标：100% 盲视解耦 (Zero-Intrusion Decoupling)**
 在 NestJS + Knex 技术栈下，构建一个基于 **CQRS (命令查询职责分离)** 思想的统一工作流引擎。
