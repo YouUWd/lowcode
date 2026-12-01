@@ -48,6 +48,7 @@
             <VersionHistory
               :moduleId="selectedModuleId"
               :recordId="editingRecordId"
+              :role="appState.currentUserRole"
               @restored="handleRestored"
             />
           </div>

@@ -109,8 +109,8 @@
                 <span v-else-if="col.dataType === 'DECIMAL' && typeof row[col.tableName]?.[col.fieldName] === 'number'" class="font-semibold text-primary font-mono">
                   ￥{{ row[col.tableName]?.[col.fieldName].toFixed(2) }}
                 </span>
-                <span v-else-if="col.fieldName === 'status' && row[col.tableName]?.[col.fieldName]" class="px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-tight uppercase" :class="getStatusBadgeClass(row[col.tableName]?.[col.fieldName])">
-                  {{ row[col.tableName]?.[col.fieldName] }}
+                <span v-else-if="col.fieldName === 'status' && row[col.tableName]?.[col.fieldName] !== null && row[col.tableName]?.[col.fieldName] !== undefined" class="px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-tight" :class="getStatusBadgeClass(row[col.tableName]?.[col.fieldName])">
+                  {{ formatStatus(row[col.tableName]?.[col.fieldName]) }}
                 </span>
                 <span v-else class="text-on-surface">
                   {{ row[col.tableName]?.[col.fieldName] !== null && row[col.tableName]?.[col.fieldName] !== undefined ? row[col.tableName][col.fieldName] : '-' }}
@@ -260,8 +260,8 @@
                 </template>
                 <!-- Format status column -->
                 <template v-else-if="f.columnName === 'status'">
-                  <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold tracking-tight uppercase" :class="getStatusBadgeClass(item[f.columnName])">
-                    {{ item[f.columnName] }}
+                  <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold tracking-tight" :class="getStatusBadgeClass(item[f.columnName])">
+                    {{ formatStatus(item[f.columnName]) }}
                   </span>
                 </template>
                 <template v-else>
@@ -372,8 +372,27 @@ const getSubTableVisibleFields = (sub) => {
   return visible.length > 0 ? visible : sub.fields;
 };
 
+// 单据生命周期数值状态 → 文案 (0 草稿 / (0,100) 审批步骤 / 100 完结 / -100 取消)
+const formatStatus = (status) => {
+  if (status === null || status === undefined || status === '') return '-';
+  const n = Number(status);
+  if (Number.isNaN(n)) return status; // 非数值业务串原样显示
+  if (n === 0) return '草稿';
+  if (n === 100) return '审批完结';
+  if (n === -100) return '取消';
+  if (n > 0 && n < 100) return `审批中·步骤${n}`;
+  return status;
+};
+
 // Map semantic status text to nice UI tags
 const getStatusBadgeClass = (status) => {
+  const n = Number(status);
+  if (!Number.isNaN(n) && status !== null && status !== undefined && status !== '') {
+    if (n === 100) return 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50';
+    if (n === -100) return 'bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 border border-rose-200/50';
+    if (n > 0 && n < 100) return 'bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border border-amber-200/50';
+    if (n === 0) return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200/50';
+  }
   if (!status) return 'bg-slate-100 text-slate-600';
   const val = String(status).toUpperCase();
   if (['PAID', 'SUCCESS', 'APPROVED', 'ACTIVE', 'COMPLETED'].includes(val)) {
@@ -396,8 +415,9 @@ const columns = computed(() => {
   if (!metaData.value.mainTable) return [];
   const list = [];
   
-  // Add main table columns
+  // Add main table columns (隐藏版本系统列 logical_id/version，id 即对外逻辑 id)
   metaData.value.mainTable.fields.forEach(f => {
+    if (['logical_id', 'version'].includes(f.columnName)) return;
     list.push({
       key: `${metaData.value.mainTable.tableName}_${f.columnName}`,
       label: f.label || f.columnName,

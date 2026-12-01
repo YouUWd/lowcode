@@ -24,8 +24,9 @@ export class DocumentVersionController {
     @Param('moduleId') moduleId: string,
     @Param('recordId') recordId: string,
     @Param('versionNo') versionNo: string,
+    @Headers('x-role') role?: string,
   ) {
-    return this.versionService.getVersion(moduleId, recordId, Number(versionNo));
+    return this.versionService.getVersion(moduleId, recordId, Number(versionNo), role || 'viewer');
   }
 
   /** POST /api/document/:moduleId/:recordId/versions/:versionNo/restore */

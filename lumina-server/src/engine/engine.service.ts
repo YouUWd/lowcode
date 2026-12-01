@@ -13,6 +13,32 @@ export class EngineService {
     private readonly modulesService: ModulesService,
   ) {}
 
+  /** 主表是否版本化 (含 logical_id + version 列) */
+  isVersioned(meta: any): boolean {
+    const cols = (meta?.mainTable?.fields || []).map((f: any) => f.columnName);
+    return cols.includes('logical_id') && cols.includes('version');
+  }
+
+  /** 版本化主表：按逻辑 id 解析物理版本行 (指定 version 或当前生效版本 status<>-100 的最新 version) */
+  private async resolveVersionRow(meta: any, logicalId: any, version?: number | null): Promise<any> {
+    const t = meta.mainTable.tableName;
+    let q = this.knex(t).where('logical_id', logicalId);
+    if (version !== undefined && version !== null) {
+      q = q.where('version', version);
+    } else {
+      q = q.where('status', '<>', -100).orderBy('version', 'desc');
+    }
+    return q.first();
+  }
+
+  /** 列表查询注入「当前生效版本」谓词 (status<>-100 且 version 为该单据最大) */
+  private applyCurrentVersionFilter(query: any, tableName: string) {
+    query.where(`${tableName}.status`, '<>', -100)
+      .whereRaw(
+        `${tableName}.version = (SELECT MAX(o2.version) FROM ${tableName} o2 WHERE o2.logical_id = ${tableName}.logical_id AND o2.status <> -100)`
+      );
+  }
+
   /**
    * 动态多条件通用数据查询（包含列表、详情、位掩码列级权限拦截及子表加载）
    */
@@ -34,12 +60,20 @@ export class EngineService {
       throw new BadRequestException(`表 [${meta.mainTable.tableName}] 无任何可读字段`);
     }
 
+    const versioned = this.isVersioned(meta);
+
     if (payload.id !== undefined && payload.id !== null) {
       // ================== 详情模式 ==================
-      const query = this.knex(meta.mainTable.tableName).where('id', payload.id).first();
-      const mainRow = await query;
-      if (!mainRow) {
-        return null;
+      // 版本化：payload.id 为逻辑 id，解析到物理版本行 (指定 version 或当前生效版本)
+      let mainRow: any;
+      let physicalId: any = payload.id;
+      if (versioned) {
+        mainRow = await this.resolveVersionRow(meta, payload.id, payload.version);
+        if (!mainRow) return null;
+        physicalId = mainRow.id;
+      } else {
+        mainRow = await this.knex(meta.mainTable.tableName).where('id', payload.id).first();
+        if (!mainRow) return null;
       }
 
       const detailResult: Record<string, any> = {};
@@ -58,6 +92,8 @@ export class EngineService {
           mainObj[field.columnName] = '***';
         }
       }
+      // 版本化：对外 id 统一为逻辑 id (物理 id 仅内部用于子表外键)
+      if (versioned) mainObj.id = mainRow.logical_id;
       detailResult[meta.mainTable.tableName] = mainObj;
 
       // 组装 1:1/N:1 JOIN 表
@@ -101,7 +137,7 @@ export class EngineService {
         for (const withOpt of payload.with) {
           const subTable = meta.subTables.find(s => s.tableName === withOpt.tableName);
           if (subTable) {
-            const children = await this.knex(subTable.tableName).where(subTable.foreignKey, payload.id);
+            const children = await this.knex(subTable.tableName).where(subTable.foreignKey, physicalId);
             const filteredChildren = children.map(child => {
               const cleaned: Record<string, any> = {};
               for (const field of subTable.fields) {
@@ -128,7 +164,7 @@ export class EngineService {
 
             const rightRows = await this.knex(rel.rightTable)
               .join(rel.junctionTable, `${rel.rightTable}.${rel.rightJoinColumn}`, '=', `${rel.junctionTable}.${rel.rightFk}`)
-              .where(`${rel.junctionTable}.${rel.leftFk}`, payload.id)
+              .where(`${rel.junctionTable}.${rel.leftFk}`, physicalId)
               .select(`${rel.rightTable}.*`);
 
             const filteredRelations = rightRows.map(row => {
@@ -154,6 +190,11 @@ export class EngineService {
     } else {
       // ================== 列表模式 ==================
       const query = this.knex(meta.mainTable.tableName);
+
+      // 版本化：仅返回当前生效版本 (草稿/历史/取消不出现)
+      if (versioned) {
+        this.applyCurrentVersionFilter(query, meta.mainTable.tableName);
+      }
 
       const activeJoins = meta.joinTables.filter(jt =>
         payload.with && payload.with.some(w => w.tableName === jt.tableName)
@@ -325,6 +366,10 @@ export class EngineService {
               mainObj[f.columnName] = '***';
             }
           });
+          // 版本化：对外 id 统一为逻辑 id (子表级联已在前面按物理 id 完成)
+          if (versioned && mainObj.logical_id !== undefined && mainObj.logical_id !== '***') {
+            mainObj.id = mainObj.logical_id;
+          }
           row[meta.mainTable.tableName] = mainObj;
 
           // 2. 打包 JOIN 关联表
@@ -402,6 +447,24 @@ export class EngineService {
     // 支持主表数据嵌套在以表名命名的属性下 (如 data.orders.order_no)
     const mainData = data[meta.mainTable.tableName] || data;
     const isUpdate = mainData.id !== undefined && mainData.id !== null;
+    const versioned = this.isVersioned(meta);
+    // 版本化主表：logical_id/version/status 为系统/生命周期列，不允许直接保存
+    const versionSystemCols = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
+
+    // 版本化更新：解析当前生效物理行并校验生命周期 (仅 status=0 草稿可直接编辑)
+    let physicalId: any = mainData.id;
+    let logicalId: any = mainData.id;
+    if (versioned && isUpdate) {
+      const cur = await this.resolveVersionRow(meta, mainData.id);
+      if (!cur) {
+        throw new NotFoundException(`单据不存在: ${mainData.id}`);
+      }
+      if (Number(cur.status) !== 0) {
+        throw new BadRequestException('单据已冻结或审批在途，禁止直接编辑，请发起变更审批生成新版本');
+      }
+      physicalId = cur.id;
+      logicalId = cur.logical_id;
+    }
 
     const trx = await this.knex.transaction();
     try {
@@ -409,6 +472,7 @@ export class EngineService {
       
       for (const field of meta.mainTable.fields) {
         if (field.columnName === 'id') continue;
+        if (versioned && versionSystemCols.includes(field.columnName)) continue;
         if (mainData[field.columnName] !== undefined) {
           const hasWrite = this.permissionsService.hasWritePermission(roleCode, meta.mainTable.tableName, field.columnName, permMap, isUpdate);
           if (!hasWrite) {
@@ -420,22 +484,46 @@ export class EngineService {
         }
       }
 
-      let mainRecordId = mainData.id;
+      // 版本化：order_no 在「当前生效版本」中唯一 (引擎写入路径校验，单连接串行无竞态)
+      if (versioned && mainFieldsToSave.order_no !== undefined) {
+        const t = meta.mainTable.tableName;
+        let conflictQ = trx(t).where('order_no', mainFieldsToSave.order_no)
+          .where('status', '<>', -100)
+          .whereRaw(`version = (SELECT MAX(o2.version) FROM ${t} o2 WHERE o2.logical_id = ${t}.logical_id AND o2.status <> -100)`);
+        if (isUpdate) conflictQ = conflictQ.where('logical_id', '<>', logicalId);
+        const conflict = await conflictQ.first();
+        if (conflict) {
+          throw new BadRequestException(`订单号已存在: ${mainFieldsToSave.order_no}`);
+        }
+      }
+
+      let mainRecordId = physicalId;
 
       if (isUpdate) {
         await trx(meta.mainTable.tableName)
-          .where('id', mainRecordId)
+          .where('id', physicalId)
           .update({
             ...mainFieldsToSave,
             updated_at: trx.fn.now()
           });
+        mainRecordId = physicalId;
       } else {
-        const [insertedId] = await trx(meta.mainTable.tableName).insert({
+        const insertData: Record<string, any> = {
           ...mainFieldsToSave,
           created_at: trx.fn.now(),
           updated_at: trx.fn.now()
-        });
+        };
+        if (versioned) {
+          insertData.logical_id = 0; // 占位，插入后回填物理 id (首版 logical_id = id)
+          insertData.version = 1;
+          insertData.status = 0;
+        }
+        const [insertedId] = await trx(meta.mainTable.tableName).insert(insertData);
         mainRecordId = insertedId;
+        if (versioned) {
+          await trx(meta.mainTable.tableName).where('id', insertedId).update({ logical_id: insertedId });
+          logicalId = insertedId;
+        }
       }
 
 
@@ -529,7 +617,8 @@ export class EngineService {
       }
 
       await trx.commit();
-      return mainRecordId;
+      // 版本化：对外返回逻辑 id (前端/审批继续用 id 字段，无感)
+      return versioned ? logicalId : mainRecordId;
     } catch (e) {
       await trx.rollback();
       throw e;
@@ -594,14 +683,19 @@ export class EngineService {
     }
     const tableName = meta.mainTable.tableName;
     const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    const versioned = this.isVersioned(meta);
     const liveRow = (recordId !== undefined && recordId !== null)
-      ? await this.knex(tableName).where('id', recordId).first()
+      ? (versioned
+          ? await this.resolveVersionRow(meta, recordId)
+          : await this.knex(tableName).where('id', recordId).first())
       : null;
     const base = baseline || {};
     const prop = payload || {};
 
-    // 系统维护列不参与业务变更对比 (与前端表单 SYSTEM_COLUMNS 口径一致)
-    const systemColumns = ['id', 'created_at', 'updated_at'];
+    // 系统维护列 / 生命周期列不参与业务变更对比 (与前端表单 SYSTEM_COLUMNS 口径一致)
+    const systemColumns = versioned
+      ? ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at']
+      : ['id', 'created_at', 'updated_at'];
     const fields = meta.mainTable.fields
       .filter((f: any) => !systemColumns.includes(f.columnName))
       .map((f: any) => {
@@ -658,17 +752,29 @@ export class EngineService {
       throw new BadRequestException(`模块主表未配置`);
     }
 
+    // 版本化：按逻辑 id 删除全部版本行及其明细/标签
+    const versioned = this.isVersioned(meta);
+    let physicalIds: any[] = [id];
+    if (versioned) {
+      const rows = await this.knex(meta.mainTable.tableName).where('logical_id', id).select('id');
+      physicalIds = rows.length > 0 ? rows.map((r: any) => r.id) : [-1];
+    }
+
     const trx = await this.knex.transaction();
     try {
       for (const subTable of meta.subTables) {
-        await trx(subTable.tableName).where(subTable.foreignKey, id).delete();
+        await trx(subTable.tableName).whereIn(subTable.foreignKey, physicalIds).delete();
       }
 
       for (const rel of meta.relations) {
-        await trx(rel.junctionTable).where(rel.leftFk, id).delete();
+        await trx(rel.junctionTable).whereIn(rel.leftFk, physicalIds).delete();
       }
 
-      await trx(meta.mainTable.tableName).where('id', id).delete();
+      if (versioned) {
+        await trx(meta.mainTable.tableName).where('logical_id', id).delete();
+      } else {
+        await trx(meta.mainTable.tableName).where('id', id).delete();
+      }
 
       await trx.commit();
       return true;

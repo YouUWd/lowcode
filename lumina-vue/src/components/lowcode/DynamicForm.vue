@@ -4,10 +4,11 @@
     <div class="border-b border-outline-variant/35 pb-5 mb-6 flex items-center justify-between">
       <h3 class="text-lg font-bold text-on-surface flex items-center gap-2 font-headline">
         <FileText class="text-primary w-5 h-5" />
-        <span>{{ isEditMode ? '编辑' : '新建' }}{{ metaData.name || '数据' }}</span>
+        <span>{{ readonly ? '查看' : (isEditMode ? '编辑' : '新建') }}{{ metaData.name || '数据' }}</span>
+        <span v-if="readonly && version !== null" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">版本 v{{ version }}</span>
       </h3>
       <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
-        取消
+        {{ readonly ? '关闭' : '取消' }}
       </button>
     </div>
 
@@ -105,8 +106,9 @@
             {{ sub.tableNameLabel || sub.tableName }} 明细列表 (1:N 一对多子表)
           </h4>
           <button 
+            v-if="!readonly"
             type="button" 
-            @click="addSubRow(sub.tableName)" 
+            @click="addSubRow(sub.tableName)"
             class="px-3 py-1 bg-primary/10 text-primary text-xs font-bold rounded-lg hover:bg-primary/15 transition-colors flex items-center gap-1 cursor-pointer"
           >
             <Plus class="w-3.5 h-3.5" />
@@ -149,7 +151,7 @@
                   />
                 </td>
                 <td class="px-4 py-2 text-center">
-                  <button type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
+                  <button v-if="!readonly" type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
                     <Trash2 class="w-3.5 h-3.5" />
                   </button>
                 </td>
@@ -180,6 +182,7 @@
               <input 
                 type="checkbox"
                 class="hidden"
+                :disabled="readonly"
                 :checked="isRelationChecked(rel.rightTable, opt.id)"
                 @change="toggleRelation(rel.rightTable, opt)"
               />
@@ -189,8 +192,8 @@
         </div>
       </div>
 
-      <!-- Save Actions -->
-      <div class="border-t border-outline-variant/35 pt-6 flex items-center justify-end gap-3">
+      <!-- Save Actions (只读模式隐藏) -->
+      <div v-if="!readonly" class="border-t border-outline-variant/35 pt-6 flex items-center justify-end gap-3">
         <span v-if="!hasAnyWritableField" class="text-xs text-outline mr-auto flex items-center gap-1">
           <Link class="w-3.5 h-3.5" />
           当前角色为只读身份，无可写字段
@@ -202,11 +205,15 @@
         >
           取消
         </button>
+        <span v-if="isVersioned && isEditMode && !canDirectSave" class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
+          <Link class="w-3.5 h-3.5" />
+          {{ canSubmitApproval ? '单据已冻结，直接保存禁用，请提交变更审批生成新版本' : '单据审批在途，暂不可编辑或重复发起' }}
+        </span>
         <button
           v-if="isEditMode"
           type="button"
           @click="submitApproval"
-          :disabled="submitting || !hasAnyWritableField"
+          :disabled="submitting || !hasAnyWritableField || !canSubmitApproval"
           class="px-6 py-2.5 border border-primary/40 text-primary text-sm font-bold rounded-xl hover:bg-primary/5 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
           title="将当前修改作为提案提交审批，审批通过后才写入业务表"
         >
@@ -215,7 +222,7 @@
         </button>
         <button 
           type="submit" 
-          :disabled="submitting || !hasAnyWritableField"
+          :disabled="submitting || !hasAnyWritableField || !canDirectSave"
           class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
         >
           <Save class="w-4 h-4" />
@@ -244,6 +251,16 @@ const props = defineProps({
   activeRole: {
     type: String,
     default: 'viewer'
+  },
+  // 指定版本号 (版本化模块查看历史版本时传入)
+  version: {
+    type: [Number, String],
+    default: null
+  },
+  // 只读模式 (版本详情查看复用本表单渲染：全部字段禁用、隐藏写入动作)
+  readonly: {
+    type: Boolean,
+    default: false
   }
 });
 
@@ -261,15 +278,30 @@ const formData = ref({});
 const relationOptions = reactive({}); // Available options for N:M relations
 const loadingRelationOptions = reactive({});
 
+// 主表是否版本化 (含 logical_id + version)
+const isVersioned = computed(() => {
+  const cols = (metaData.value.mainTable?.fields || []).map(f => f.columnName);
+  return cols.includes('logical_id') && cols.includes('version');
+});
+
+// 版本化主表的系统/生命周期列：表单不录入、不提交
+const VERSION_SYSTEM_COLUMNS = ['logical_id', 'version', 'status'];
+
 const mainTableFields = computed(() => {
   if (!metaData.value.mainTable) return [];
   // Exclude 'id', 'created_at', 'updated_at' from manual inputs
-  return metaData.value.mainTable.fields.filter(f => 
-    f.columnName !== 'id' && 
-    f.columnName !== 'created_at' && 
-    f.columnName !== 'updated_at'
-  );
+  const skip = ['id', 'created_at', 'updated_at'];
+  if (isVersioned.value) skip.push(...VERSION_SYSTEM_COLUMNS);
+  return metaData.value.mainTable.fields.filter(f => !skip.includes(f.columnName));
 });
+
+// 单据当前生命周期状态 (版本化)：0 草稿可直接保存；(0,100) 审批在途 / 100 完结 / -100 取消 → 禁直接保存
+const docStatus = computed(() => {
+  const t = metaData.value.mainTable?.tableName;
+  return Number(formData.value[t]?.status ?? 0);
+});
+const canDirectSave = computed(() => !isVersioned.value || docStatus.value === 0);
+const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 100));
 
 // 可编辑子表由平台元数据的 editable 标志决定 (N:M 中间表 editable=false，
 // 写入统一走 relations 多选；平台已标注语义，前端不再自行推断)。
@@ -298,6 +330,11 @@ const SYSTEM_COLUMNS = ['id', 'created_at', 'updated_at'];
 
 // Defensive UX permission validator (Unix-style mask validation)
 const isFieldWritable = (tableName, columnName, itemId = null) => {
+  if (props.readonly) return false;
+  // 版本化主表的系统/生命周期列由平台/审批驱动，任何角色都不可直接写
+  if (isVersioned.value && tableName === metaData.value.mainTable?.tableName && VERSION_SYSTEM_COLUMNS.includes(columnName)) {
+    return false;
+  }
   if (props.activeRole === 'admin') return true;
   
   // Find permission record in loaded rolePermissions
@@ -408,6 +445,9 @@ const loadRecordDetails = async () => {
       id: props.recordId,
       with: []
     };
+    if (props.version !== null && props.version !== undefined) {
+      payload.version = Number(props.version);
+    }
     
     // Request child tables to be nested in response DTO
     metaData.value.subTables.forEach(s => {

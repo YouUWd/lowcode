@@ -25,17 +25,28 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
     contact_phone  VARCHAR(32)
 );
 
--- 订单主表 (MAIN)
+-- 订单主表 (MAIN, 版本化)
+--   logical_id : 单据逻辑 id (跨版本不变, 首版 = id)
+--   version    : 版本号 (从 1 递增)
+--   status     : 单据生命周期 0 草稿 / (0,100) 审批步骤 / 100 审批完结 / -100 取消
+--                100 与 -100 冻结禁改; 当前版本 = 同 logical_id 下 status<>-100 的最新 version
+--   子表 order_items / 中间表 order_tags 的 order_id 指向「版本专属物理 id」, 天然按版本分区
 CREATE TABLE IF NOT EXISTS orders (
     id          INTEGER       PRIMARY KEY AUTOINCREMENT,
-    order_no    VARCHAR(64)   NOT NULL UNIQUE,
+    logical_id  INTEGER       NOT NULL,
+    version     INTEGER       NOT NULL DEFAULT 1,
+    order_no    VARCHAR(64)   NOT NULL,
     customer_id INTEGER,
     amount      DECIMAL(12,2) DEFAULT 0,
-    status      VARCHAR(32)   DEFAULT 'PENDING',
+    status      INTEGER       NOT NULL DEFAULT 0,
     remark      VARCHAR(512),
     created_at  DATETIME      DEFAULT CURRENT_TIMESTAMP,
     updated_at  DATETIME      DEFAULT CURRENT_TIMESTAMP
 );
+-- 单据内版本号唯一 (同时保证「当前版本行」唯一)
+CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_logical_version ON orders(logical_id, version);
+-- 同一单据至多一个「审批在途」版本 (0 < status < 100)
+CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 100;
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 
@@ -79,11 +90,11 @@ INSERT INTO customer_profiles (name, level, contact_phone) VALUES
 -- 导入标签
 INSERT INTO tags (name) VALUES ('VIP'), ('加急'), ('退货'), ('特价'), ('赠品');
 
--- 导入订单主表 (amount 与明细行合计保持一致)
-INSERT INTO orders (order_no, customer_id, amount, status, remark) VALUES
-('20240101001', 1, 1500.00, 'PAID',    '首单客户'),
-('20240101002', 2, 3200.50, 'SHIPPED', '加急'),
-('20240102003', 3, 350.00,  'PENDING', NULL);
+-- 导入订单主表 (amount 与明细行合计保持一致; 首版 logical_id = id, version = 1, status = 0 草稿)
+INSERT INTO orders (id, logical_id, version, order_no, customer_id, amount, status, remark) VALUES
+(1, 1, 1, '20240101001', 1, 1500.00, 0, '首单客户'),
+(2, 2, 1, '20240101002', 2, 3200.50, 0, '加急'),
+(3, 3, 1, '20240102003', 3, 350.00,  0, NULL);
 
 -- 导入订单从表
 -- 订单1: 500 + 1000 = 1500.00

@@ -168,10 +168,12 @@ INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_req
 (2, 1, 'order_no',   '订单号',   'STRING',   1),
 (3, 1, 'customer_id','客户ID',   'NUMBER',   0),
 (4, 1, 'amount',     '金额',     'DECIMAL',  0),
-(5, 1, 'status',     '状态',     'STRING',   0),
+(5, 1, 'status',     '单据状态', 'NUMBER',   0),
 (6, 1, 'remark',     '备注',     'STRING',   0),
 (7, 1, 'created_at', '创建时间', 'DATETIME', 0),
-(8, 1, 'updated_at', '更新时间', 'DATETIME', 0);
+(8, 1, 'updated_at', '更新时间', 'DATETIME', 0),
+(24, 1, 'logical_id','逻辑ID',   'NUMBER',   0),
+(25, 1, 'version',   '版本',     'NUMBER',   0);
 
 -- order_items (product_name 业务必填; order_id 由级联保存自动注入)
 INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
@@ -256,19 +258,21 @@ SELECT id, 'admin', 7 FROM field_meta;
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
 SELECT id, 'editor', 7 FROM field_meta 
 WHERE table_meta_id IN (1, 2, 4)
-  AND column_name NOT IN ('id', 'order_id', 'amount', 'status', 'created_at', 'updated_at');
+  AND column_name NOT IN ('id', 'order_id', 'amount', 'status', 'logical_id', 'version', 'created_at', 'updated_at');
 
--- 特殊字段权限
+-- 特殊字段权限 (status/logical_id/version 为系统/生命周期列, 只读)
 INSERT INTO field_permission (field_meta_id, role_code, perm_value) VALUES
 (1, 'editor', 4),
 (4, 'editor', 6),
-(5, 'editor', 5),
+(5, 'editor', 4),
 (7, 'editor', 4),
 (8, 'editor', 4),
 (9, 'editor', 4),
 (10, 'editor', 4),
 (14, 'editor', 4),
-(19, 'editor', 4);
+(19, 'editor', 4),
+(24, 'editor', 4),
+(25, 'editor', 4);
 
 -- customer_profiles (JOIN 表) 全只读 (4)
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
@@ -348,18 +352,18 @@ CREATE TABLE IF NOT EXISTS sys_change_patch (
     applied_at DATETIME DEFAULT NULL
 );
 
--- 单据版本历史：每次审批通过生成新版本 (完整单据快照)，支持还原
+-- 单据版本登记：版本数据即业务表版本行 (orders.logical_id + version)，本表仅登记元数据。
+-- 审批完结 (status=100) 或还原 (RESTORE) 时登记一条；草稿/取消版本不登记。
 CREATE TABLE IF NOT EXISTS sys_document_version (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     module_id VARCHAR(50) NOT NULL,
     target_entity VARCHAR(100) NOT NULL,
-    target_record_id VARCHAR(100) NOT NULL,
+    target_record_id VARCHAR(100) NOT NULL,   -- = logical_id
     version_no INTEGER NOT NULL,
     business_no VARCHAR(50) DEFAULT NULL,
     patch_id INTEGER DEFAULT NULL,
-    snapshot TEXT NOT NULL,
     change_summary TEXT DEFAULT NULL,
-    source VARCHAR(20) DEFAULT 'APPROVAL',
+    source VARCHAR(20) DEFAULT 'APPROVAL',    -- APPROVAL / RESTORE
     operator VARCHAR(64) DEFAULT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(target_entity, target_record_id, version_no)

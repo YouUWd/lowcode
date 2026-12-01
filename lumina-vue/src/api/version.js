@@ -6,9 +6,11 @@ export const versionApi = {
     return client.get(`/document/${moduleId}/${recordId}/versions`);
   },
 
-  /** 版本详情 (完整快照 + patch) */
-  getVersion(moduleId, recordId, versionNo) {
-    return client.get(`/document/${moduleId}/${recordId}/versions/${versionNo}`);
+  /** 版本详情 (引擎查询业务版本行，按角色脱敏 + patch) */
+  getVersion(moduleId, recordId, versionNo, role) {
+    return client.get(`/document/${moduleId}/${recordId}/versions/${versionNo}`, {
+      headers: role ? { 'X-Role': role } : {},
+    });
   },
 
   /** 还原历史版本 (前向操作，生成新版本) */

@@ -93,6 +93,7 @@ export class DatabaseService {
       await this.ensureUserRegistry();
       await this.ensureApprovalBaseline();
       await this.ensureChangeVersionTables();
+      await this.ensureOrderVersioning();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -349,8 +350,15 @@ export class DatabaseService {
       });
       console.log('[数据库服务] ✓ 已创建 sys_change_patch 变更详情表');
     }
+    // 版本登记表 (路线 A：版本数据在业务行，本表仅元数据，无 snapshot)。
+    // 存量带 snapshot 的旧表直接重建 (用户约定无需保留存量 JSON 版本)。
     const hasVersion = await this.configDb.schema.hasTable('sys_document_version');
-    if (!hasVersion) {
+    const legacySnapshot = hasVersion && await this.configDb.schema.hasColumn('sys_document_version', 'snapshot');
+    if (legacySnapshot) {
+      await this.configDb.schema.dropTable('sys_document_version');
+      console.log('[数据库服务] ✓ 已移除旧 sys_document_version (含 snapshot)，重建为元数据登记表');
+    }
+    if (!hasVersion || legacySnapshot) {
       await this.configDb.schema.createTable('sys_document_version', (table) => {
         table.increments('id').primary();
         table.string('module_id', 50).notNullable();
@@ -359,14 +367,77 @@ export class DatabaseService {
         table.integer('version_no').notNullable();
         table.string('business_no', 50).nullable();
         table.integer('patch_id').nullable();
-        table.text('snapshot').notNullable();
         table.text('change_summary').nullable();
         table.string('source', 20).defaultTo('APPROVAL');
         table.string('operator', 64).nullable();
         table.timestamp('created_at').defaultTo(this.configDb.fn.now());
         table.unique(['target_entity', 'target_record_id', 'version_no']);
       });
-      console.log('[数据库服务] ✓ 已创建 sys_document_version 单据版本表');
+      console.log('[数据库服务] ✓ 已创建 sys_document_version 单据版本登记表');
+    }
+  }
+
+  /**
+   * 兼容存量业务库：将 orders 升级为版本化主表 (logical_id + version + 数值 status)。
+   * SQLite 无法 ALTER 删除内联 UNIQUE / 改列类型，需重建表并回填 (首版 logical_id=id, version=1, status=0)。
+   * 同时为配置库补充 logical_id/version 字段元数据与权限。幂等：以 orders.logical_id 是否存在判定。
+   */
+  private async ensureOrderVersioning(): Promise<void> {
+    const hasOrders = await this.businessDb.schema.hasTable('orders');
+    if (!hasOrders) return;
+    const hasLogical = await this.businessDb.schema.hasColumn('orders', 'logical_id');
+    if (!hasLogical) {
+      await this.businessDb.raw(`CREATE TABLE orders_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        logical_id INTEGER NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        order_no VARCHAR(64) NOT NULL,
+        customer_id INTEGER,
+        amount DECIMAL(12,2) DEFAULT 0,
+        status INTEGER NOT NULL DEFAULT 0,
+        remark VARCHAR(512),
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await this.businessDb.raw(`INSERT INTO orders_new (id, logical_id, version, order_no, customer_id, amount, status, remark, created_at, updated_at)
+        SELECT id, id, 1, order_no, customer_id, amount, 0, remark, created_at, updated_at FROM orders`);
+      await this.businessDb.raw(`DROP TABLE orders`);
+      await this.businessDb.raw(`ALTER TABLE orders_new RENAME TO orders`);
+      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_logical_version ON orders(logical_id, version)`);
+      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 100`);
+      await this.businessDb.raw(`CREATE INDEX idx_orders_customer ON orders(customer_id)`);
+      await this.businessDb.raw(`CREATE INDEX idx_orders_status ON orders(status)`);
+      console.log('[数据库服务] ✓ orders 已升级为版本化主表 (logical_id/version/数值 status)');
+    }
+
+    // 配置库：补充 logical_id/version 字段元数据 + 权限，status 改数值类型
+    const ordersTable = await this.configDb('table_meta').where('table_name', 'orders').first();
+    if (ordersTable) {
+      for (const col of [{ name: 'logical_id', label: '逻辑ID' }, { name: 'version', label: '版本' }]) {
+        const exists = await this.configDb('field_meta')
+          .where({ table_meta_id: ordersTable.id, column_name: col.name }).first();
+        if (!exists) {
+          const [fid] = await this.configDb('field_meta').insert({
+            table_meta_id: ordersTable.id, column_name: col.name, label: col.label, data_type: 'NUMBER', is_required: 0,
+          });
+          const roles = await this.configDb('role').select('code');
+          for (const r of roles) {
+            await this.configDb('field_permission').insert({
+              field_meta_id: fid, role_code: r.code, perm_value: r.code === 'admin' ? 7 : 4,
+            });
+          }
+        }
+      }
+      await this.configDb('field_meta')
+        .where({ table_meta_id: ordersTable.id, column_name: 'status' })
+        .update({ data_type: 'NUMBER', label: '单据状态' });
+      // editor 对 status 降为只读 (生命周期由审批驱动)
+      const statusField = await this.configDb('field_meta')
+        .where({ table_meta_id: ordersTable.id, column_name: 'status' }).first();
+      if (statusField) {
+        await this.configDb('field_permission')
+          .where({ field_meta_id: statusField.id, role_code: 'editor' }).update({ perm_value: 4 });
+      }
     }
   }
 

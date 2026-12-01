@@ -74,6 +74,11 @@ export class WorkflowService {
       }
     }
 
+    // 生命周期守卫：单据已有审批在途的变更 (0<status<100) 时禁止重复发起
+    if (data.actionType === 'UPDATE' && baseline && Number(baseline.status) > 0 && Number(baseline.status) < 100) {
+      throw new BadRequestException('该单据已有审批在途的变更，请先处理完毕再发起');
+    }
+
     // 预备结构化 patch (事务前读元数据，避免事务内读配置库死锁)
     let prepared: { baseline: any; patch: any[] } | null = null;
     if (baseline && data.payload && data.targetEntity) {
@@ -139,6 +144,12 @@ export class WorkflowService {
 
       await trx.commit();
       console.log(`[Workflow] 流程发起成功: ${businessNo}`);
+      // 业务侧 (配置事务提交后)：准备工作版本行并进入审批起始步骤 (status=1)
+      try {
+        await this.versionService.beginChange(businessNo, 1);
+      } catch (e) {
+        console.error(`[Workflow] 发起变更业务回写失败 (流程已创建): ${(e as Error).message}`);
+      }
       return { businessNo };
     } catch (error) {
       await trx.rollback();
@@ -194,12 +205,43 @@ export class WorkflowService {
 
       await trx.commit();
       // 业务回写须在配置事务提交后执行 (引擎读配置库走独立连接，事务内调用会死锁)
-      await this.versionService.applyApprovedChange(businessNo);
+      await this.syncVersionLifecycle(businessNo);
       return { success: true };
     } catch (error) {
       await trx.rollback();
       throw error;
     }
+  }
+
+  /**
+   * 配置事务提交后，按实例宏观状态同步单据生命周期 (orders.status)：
+   * 99 → 完结(100)+登记版本；-99 → 取消(-100)；1 → 推进到当前审批步骤序号。
+   */
+  private async syncVersionLifecycle(businessNo: string) {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance) return;
+    if (instance.macro_status === 99) {
+      await this.versionService.finalizeChange(businessNo);
+    } else if (instance.macro_status === -99) {
+      await this.versionService.cancelChange(businessNo);
+    } else if (instance.macro_status === 1) {
+      const step = await this.getActiveStepIndex(businessNo);
+      await this.versionService.advanceStatus(businessNo, step);
+    }
+  }
+
+  /** 当前审批步骤序号 (1-based，取待办任务所在节点在审批链中的位置；固定值映射 status) */
+  private async getActiveStepIndex(businessNo: string): Promise<number> {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance) return 1;
+    const pending = await this.configDb('sys_approval_task').where({ business_no: businessNo, status: 'PENDING' });
+    const nodeId = pending[0]?.node_id;
+    if (!nodeId) return 1;
+    const allNodes = await this.configDb('sys_approval_chain_config')
+      .where({ module_id: instance.module_id }).orderBy('id', 'asc');
+    const ordered = this.orderChainNodes(allNodes);
+    const idx = ordered.findIndex(n => n.id === nodeId);
+    return idx >= 0 ? idx + 1 : 1;
   }
 
   /**
