@@ -337,8 +337,8 @@ CREATE TABLE IF NOT EXISTS sys_approval_instance (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 变更明细与版本元数据已下沉业务库 sys_document_change (见 init_business.sql)，
--- 配置库不再保存 sys_change_patch / sys_document_version。
+-- 字段级变更审计已下沉业务库 data_change_log (见 init_business.sql)，
+-- 配置库不再保存 sys_change_patch / sys_document_version / sys_document_change。
 
 -- 3. 审批流运行实例任务表 (微观流转追踪)
 CREATE TABLE IF NOT EXISTS sys_approval_task (

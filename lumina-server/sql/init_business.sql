@@ -50,29 +50,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_one_in_approval ON orders(logical_id
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 
--- 单据变更记录 (业务库自包含)：合并原 sys_change_patch + sys_document_version。
--- 每条对应一个版本行的变更明细 (baseline + field-level patch) 与出处 (审批流/操作人/来源)。
--- 发起变更时写入 PENDING；终审通过 APPLIED；驳回 REJECTED；还原 RESTORE 直接 APPLIED。
--- 版本数据本体在 orders 版本行，本表仅记录「变更明细 + 版本元数据」。
-CREATE TABLE IF NOT EXISTS sys_document_change (
-    id             INTEGER       PRIMARY KEY AUTOINCREMENT,
-    module_id      VARCHAR(50)   NOT NULL,
-    target_entity  VARCHAR(100)  NOT NULL,
-    logical_id     INTEGER       NOT NULL,           -- 单据逻辑 id
-    version_no     INTEGER       NOT NULL,           -- 该变更对应的版本号
-    business_no    VARCHAR(50),                      -- 审批流 (还原可空)
-    baseline       TEXT,                             -- 变更前主表快照 JSON
-    patch          TEXT,                             -- field-level delta JSON [{field,label,before,after}]
-    change_summary TEXT,                             -- 人类可读摘要
-    status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',  -- PENDING / APPLIED / REJECTED
-    source         VARCHAR(20)   NOT NULL DEFAULT 'APPROVAL', -- APPROVAL / RESTORE
-    operator       VARCHAR(64),
-    created_at     DATETIME      DEFAULT CURRENT_TIMESTAMP,
-    applied_at     DATETIME,
-    UNIQUE(target_entity, logical_id, version_no)
+-- 字段级数据变更审计 (业务库自包含，唯一审计表)：每变更字段一行，只存变更后值 new_value。
+-- 覆盖主表/子表/中间表；整行删除记 field_name='deleted'；status 变迁记 field_name='status'。
+-- 同一次保存/审批动作的多行共享 source / ref_id / label 与操作人身份 (注册表数值 id)。
+-- SQLite 适配 MySQL DDL：json→TEXT (JSON 序列化)、datetime(3)→ISO 毫秒文本、bigint→INTEGER。
+CREATE TABLE IF NOT EXISTS data_change_log (
+    id            INTEGER       PRIMARY KEY AUTOINCREMENT,           -- bigint PK AI
+    module_code   VARCHAR(64)   NOT NULL DEFAULT '',                 -- 模块编码 (meta.id)
+    root_table    VARCHAR(64)   NOT NULL DEFAULT '',                 -- 根实体表名
+    root_id       INTEGER       NOT NULL,                            -- 根实体逻辑 id (单据 logical_id)
+    table_name    VARCHAR(64)   NOT NULL,                            -- 变更发生的物理表
+    record_id     INTEGER       NOT NULL,                            -- 该表物理行 id
+    field_name    VARCHAR(128)  NOT NULL,                            -- 变更字段；删除行 → 'deleted'
+    new_value     TEXT,                                              -- 变更后值 (JSON 序列化，只存新值)
+    operator_id   INTEGER,                                           -- sys_user.id (角色直操作时空)
+    mock_user_id  INTEGER,                                           -- 模拟他人时的被模拟者 id，否则空
+    role_id       INTEGER,                                           -- role.id
+    source        VARCHAR(32)   NOT NULL,                            -- realtime_save/save/submit/nature_switch/approval
+    ref_id        VARCHAR(64),                                       -- 同批引用：审批 business_no / 审批日志 id / SAVE-时间戳
+    label         VARCHAR(255),                                      -- 同批动作说明 (如 节点名-通过)
+    op_time       VARCHAR(32)   NOT NULL                             -- datetime(3) 适配：ISO 毫秒时间文本
 );
-CREATE INDEX IF NOT EXISTS idx_doc_change_logical ON sys_document_change(target_entity, logical_id);
-CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(business_no);
+CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 
 -- 订单明细从表 (SUB, 1:N)
 CREATE TABLE IF NOT EXISTS order_items (

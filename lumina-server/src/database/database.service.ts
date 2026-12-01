@@ -330,8 +330,9 @@ export class DatabaseService {
   }
 
   /**
-   * 变更明细与版本元数据下沉业务库 (sys_document_change)，合并原配置库 sys_change_patch + sys_document_version。
-   * 移除配置库旧表 (用户约定无需保留存量 JSON)，并在业务库创建变更记录表。幂等。
+   * 字段级数据变更审计表 data_change_log (业务库，SQLite 适配用户提供的 MySQL DDL)：
+   * json→TEXT (存 JSON 序列化值)、datetime(3)→ISO 毫秒文本、bigint→INTEGER。
+   * 唯一审计表：移除 sys_document_change 与配置库旧表 sys_change_patch / sys_document_version。幂等。
    */
   private async ensureChangeVersionTables(): Promise<void> {
     for (const legacy of ['sys_change_patch', 'sys_document_version']) {
@@ -340,28 +341,31 @@ export class DatabaseService {
         console.log(`[数据库服务] ✓ 已移除配置库旧表 ${legacy} (变更记录下沉业务库)`);
       }
     }
-    const hasChange = await this.businessDb.schema.hasTable('sys_document_change');
-    if (!hasChange) {
-      await this.businessDb.schema.createTable('sys_document_change', (table) => {
+    if (await this.businessDb.schema.hasTable('sys_document_change')) {
+      await this.businessDb.schema.dropTable('sys_document_change');
+      console.log('[数据库服务] ✓ 已移除业务库 sys_document_change (由 data_change_log 统一字段级审计)');
+    }
+    const hasLog = await this.businessDb.schema.hasTable('data_change_log');
+    if (!hasLog) {
+      await this.businessDb.schema.createTable('data_change_log', (table) => {
         table.increments('id').primary();
-        table.string('module_id', 50).notNullable();
-        table.string('target_entity', 100).notNullable();
-        table.integer('logical_id').notNullable();
-        table.integer('version_no').notNullable();
-        table.string('business_no', 50).nullable();
-        table.text('baseline').nullable();
-        table.text('patch').nullable();
-        table.text('change_summary').nullable();
-        table.string('status', 20).notNullable().defaultTo('PENDING');
-        table.string('source', 20).notNullable().defaultTo('APPROVAL');
-        table.string('operator', 64).nullable();
-        table.timestamp('created_at').defaultTo(this.businessDb.fn.now());
-        table.timestamp('applied_at').nullable();
-        table.unique(['target_entity', 'logical_id', 'version_no']);
+        table.string('module_code', 64).notNullable().defaultTo('');
+        table.string('root_table', 64).notNullable().defaultTo('');
+        table.integer('root_id').notNullable();
+        table.string('table_name', 64).notNullable();
+        table.integer('record_id').notNullable();
+        table.string('field_name', 128).notNullable();
+        table.text('new_value').nullable();
+        table.integer('operator_id').nullable();
+        table.integer('mock_user_id').nullable();
+        table.integer('role_id').nullable();
+        table.string('source', 32).notNullable();
+        table.string('ref_id', 64).nullable();
+        table.string('label', 255).nullable();
+        table.string('op_time', 32).notNullable();
       });
-      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_doc_change_logical ON sys_document_change(target_entity, logical_id)`);
-      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(business_no)`);
-      console.log('[数据库服务] ✓ 已创建业务库 sys_document_change 变更记录表');
+      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id)`);
+      console.log('[数据库服务] ✓ 已创建业务库 data_change_log 字段级审计表');
     }
   }
 

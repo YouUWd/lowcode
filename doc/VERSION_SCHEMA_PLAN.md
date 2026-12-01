@@ -1,14 +1,17 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r6 定稿，前后端改造完成，全量回归通过，见 §11）
+> 状态：**已实施并验证**（r7 定稿，前后端改造完成，全量回归通过，见 §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
 > 修订 r5：子表模型 Y（不改 schema）；存量 JSON 不物化；status 取审批步骤序号。
-> **修订 r6（本次定稿，三点）**：
->   ① **归档值对齐 workflow 宏状态**：`99` 审批完结 / `-99` 取消（取代 100/-100）；`0 草稿 / (0,99) 审批步骤 / 99 / -99`。
->   ② **变更明细 + 版本元数据下沉业务库**：新表 `sys_document_change`（业务库）合并并**移除**配置库 `sys_change_patch` + `sys_document_version`，业务库自包含。
->   ③ **归档即冻结**：`status=99/-99` 即「归档」，归档后禁改；**草稿(0)首次提交原地进入审批**（不产生冗余版本），**仅冻结单据再变更才复制新版本行**，老行归档为历史。
+> 修订 r6：归档值对齐 workflow 宏状态（99/-99）；归档即冻结；草稿首次提交原地进入审批，冻结后再变更才复制新版本行。
+> **修订 r7（本次定稿，三点）**：
+>   ① **`data_change_log` 为唯一字段级审计表**（用户提供 DDL，SQLite 适配落业务库）：**替换并移除** `sys_document_change`；
+>      版本历史/审批对比改由 **orders 版本行 + data_change_log** 推导（审批对比用实例 baseline+payload）。
+>   ② **status 变迁入日志 + 汇总查询 API**：`field_name='status'`、`source='approval'`、`label='节点名-通过/驳回'`；
+>      提供按单据的字段级日志与 status 汇总查询接口。
+>   ③ **身份映射注册表数值 ID**：`operator_id=sys_user.id`、`role_id=role.id`；`mock_user_id` 仅模拟他人时填（当前恒 null）。
 
 ---
 
@@ -22,8 +25,8 @@
   未取消（`status <> -99`）的最新 version 行。无需 `is_current`、无需新增状态列。
 - **归档不可变**：`status=99`（审批完结）与 `-99`（取消）即「归档」，归档行永不改数据；
   审批只推进**当前版本行**的 status；冻结后再变更才 INSERT 新版本行，老行归档为历史。
-- **业务库自包含（r6）**：变更明细（baseline + field-level patch）与版本元数据（出处/操作人/来源）都在业务库
-  `sys_document_change`，与版本行同库，可在**同一业务事务**内原子落库；配置库只留审批流本身。
+- **字段级审计（r7）**：唯一审计表 `data_change_log`（业务库）——每变更字段一行、**只存变更后值** `new_value`；
+  覆盖主表/子表/中间表/status/删除；同一次动作的多行共享 `source / ref_id / label` 与操作人身份。
 - **最小改动**：只改主表 `orders`（加 `logical_id` / `version` + `status` 数值语义）；
   子表 `order_items`、中间表 `order_tags` **不改 schema**（外键指向版本专属物理 id，天然分区，§3）。
 - **共享字典不版本化**：`tags`、`customer_profiles` 跨单据共享，不参与版本化。
@@ -35,10 +38,11 @@
 | `orders` | 业务 | MAIN | 加 `logical_id`/`version`；`status` INTEGER 生命周期（0/(0,99)/99/-99）；去 `order_no` 内联 UNIQUE；版本唯一索引 + 单在途部分唯一索引 |
 | `order_items` | 业务 | SUB 1:N | **不改 schema**（`order_id` 指版本专属物理 id） |
 | `order_tags` | 业务 | N:M junction | **不改 schema**（`UNIQUE(order_id,tag_id)` 按版本成立） |
-| `sys_document_change` | **业务** | 变更记录 | **新增（r6）**：合并变更明细 + 版本元数据，每条对应一个版本行 |
+| `data_change_log` | **业务** | 字段级审计 | **新增（r7）**：唯一审计表，每变更字段一行，只存 new_value |
 | `tags` / `customer_profiles` | 业务 | 字典/参考 | 不变（共享） |
-| ~~`sys_change_patch`~~ | ~~配置~~ | — | **移除（r6）**，并入业务库 `sys_document_change` |
-| ~~`sys_document_version`~~ | ~~配置~~ | — | **移除（r6）**，并入业务库 `sys_document_change` |
+| ~~`sys_document_change`~~ | ~~业务~~ | — | **移除（r7）**，由 `data_change_log` 统一字段级审计 |
+| ~~`sys_change_patch`~~ | ~~配置~~ | — | **移除（r6）** |
+| ~~`sys_document_version`~~ | ~~配置~~ | — | **移除（r6）** |
 
 ## 3. 为什么子表/中间表无需加 version
 
@@ -109,49 +113,87 @@ WHERE status <> -99
 - **草稿首次提交（r6 确认）**：`status=0` 草稿提交审批 → **原地**应用提案并进入审批（不产生冗余版本）。
 - **冻结后再变更（r6 确认）**：当前 `status=99/-99`（归档）时发起变更 → **复制当前主表+明细+标签 → 新版本行**
   （version=max+1、status=1、应用提案）→ 新版本成为当前 → 审批 → 99。**老归档行保留为历史**。
-- **驳回/撤回**：当前在途版本 status 置 **-99**（取消归档）；当前回退上一未取消版本；变更记录置 REJECTED。
-- **与 workflow 同步**：start/各节点 handle/终审/驳回时回写当前版本行 status（对应 instance.macro_status 1/99/-99）。
+- **驳回/撤回**：当前在途版本 status 置 **-99**（取消归档）；当前回退上一未取消版本。
+- **与 workflow 同步**：start/各节点 handle/终审/驳回时回写当前版本行 status（对应 instance.macro_status 1/99/-99），
+  每次 status 变迁写入 `data_change_log`（r7，§5.2）。
 
 > 前端 DynamicTable/DynamicForm/VersionHistory 为 status 增加值→文案映射（0 草稿 / 审批中·步骤N / 99 审批完结 / -99 取消）。
 
-## 5. 业务库 sys_document_change（r6：合并变更明细 + 版本元数据）
+## 5. 业务库 data_change_log（r7：唯一字段级审计表）
+
+用户提供 MySQL DDL，SQLite 适配：`json→TEXT`（JSON 序列化值）、`datetime(3)→ISO 毫秒文本`、`bigint→INTEGER`。
 
 ```sql
-CREATE TABLE IF NOT EXISTS sys_document_change (
-    id             INTEGER       PRIMARY KEY AUTOINCREMENT,
-    module_id      VARCHAR(50)   NOT NULL,
-    target_entity  VARCHAR(100)  NOT NULL,
-    logical_id     INTEGER       NOT NULL,           -- 单据逻辑 id
-    version_no     INTEGER       NOT NULL,           -- 该变更对应的版本号
-    business_no    VARCHAR(50),                      -- 审批流 (还原可空)
-    baseline       TEXT,                             -- 变更前主表快照 JSON
-    patch          TEXT,                             -- field-level delta [{field,label,before,after}]
-    change_summary TEXT,                             -- 人类可读摘要
-    status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',  -- PENDING / APPLIED / REJECTED
-    source         VARCHAR(20)   NOT NULL DEFAULT 'APPROVAL', -- APPROVAL / RESTORE
-    operator       VARCHAR(64),
-    created_at     DATETIME      DEFAULT CURRENT_TIMESTAMP,
-    applied_at     DATETIME,
-    UNIQUE(target_entity, logical_id, version_no)
+CREATE TABLE IF NOT EXISTS data_change_log (
+    id            INTEGER       PRIMARY KEY AUTOINCREMENT,  -- bigint PK AI
+    module_code   VARCHAR(64)   NOT NULL DEFAULT '',        -- 模块编码 (meta.id, 如 'Order')
+    root_table    VARCHAR(64)   NOT NULL DEFAULT '',        -- 根实体表名 (如 'orders')
+    root_id       INTEGER       NOT NULL,                   -- 根实体逻辑 id (单据 logical_id)
+    table_name    VARCHAR(64)   NOT NULL,                   -- 变更发生的物理表
+    record_id     INTEGER       NOT NULL,                   -- 该表物理行 id
+    field_name    VARCHAR(128)  NOT NULL,                   -- 变更字段；整行删除 → 'deleted'
+    new_value     TEXT,                                     -- 变更后值 (JSON 序列化，只存新值)
+    operator_id   INTEGER,                                  -- sys_user.id (角色直操作时空)
+    mock_user_id  INTEGER,                                  -- 模拟他人时的被模拟者 id，否则空
+    role_id       INTEGER,                                  -- role.id
+    source        VARCHAR(32)   NOT NULL,                   -- realtime_save/save/submit/nature_switch/approval
+    ref_id        VARCHAR(64),                              -- 同批引用 (审批 business_no / 审批日志 id / SAVE-时间戳)
+    label         VARCHAR(255),                             -- 同批动作说明 (如 '订单主管审批-通过')
+    op_time       VARCHAR(32)   NOT NULL                    -- datetime(3) 适配：ISO 毫秒时间文本
 );
-CREATE INDEX IF NOT EXISTS idx_doc_change_logical ON sys_document_change(target_entity, logical_id);
-CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(business_no);
+CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 ```
 
-- **写入时机**：发起变更（beginChange）写 PENDING；终审通过 APPLIED；驳回 REJECTED；还原 RESTORE 直接 APPLIED。
-- **版本列表** = 业务表全部版本行（orders）+ 本表元数据（摘要/出处/操作人）+ 当前版本标记。
-- **版本详情** = 按 `(logical_id, version_no)` 走引擎查询业务行（脱敏完整单据 DTO）+ 本表 patch。
-- **审批对比** = 本表 baseline + patch 重建 proposed，交引擎按角色脱敏 + 漂移检测。
-- **原子性**：版本行复制 + 变更记录写入在**同一业务事务**（同库），不再跨配置/业务两库。
+### 5.1 字段级记录语义
 
-> 为什么合并下沉：变更明细与版本行同库才能原子落库；业务库自包含便于扩展与审计；配置库只留审批流。
-> 版本数据本体仍在 orders 版本行，本表仅「变更明细 + 版本元数据」，不存全量 snapshot。
+- **每变更字段一行，只存变更后值**：`new_value = JSON.stringify(原值)`（null 保留 null）；不存 before。
+- **主表**：逐业务字段 diff（排除系统/生命周期列 id/logical_id/version/status/created_at/updated_at）。
+- **子表**（值对象，如 order_items）：按「业务列签名多重集」匹配——新增行**逐字段**记录、移除行记
+  `field_name='deleted'`、内容未变的行不记。
+- **中间表**（如 order_tags）：按 rightFk 集合 diff——新增链接记 `field_name=rightFk`（值=对端 id）、移除记 `deleted`。
+- **整单删除**：每个物理版本行一条 `field_name='deleted'`（主表）。
+- **同批一致**：一次保存/审批动作产生的所有行共享 `op_time`（毫秒）、`source`、`ref_id`、`label` 与操作人身份。
+
+### 5.2 status 变迁日志（r7 决策②）
+
+生命周期每次推进写一条 `field_name='status'`：
+
+| 时机 | source | ref_id | label | 身份 |
+|---|---|---|---|---|
+| 提交变更（beginChange） | `submit` | 审批 business_no | `提交变更审批` | 提交人（sys_user） |
+| 节点通过（advanceStatus/finalize） | `approval` | 审批日志 id | `节点名-通过` | 审批人（sys_user） |
+| 驳回/撤回（cancelChange） | `approval` | 审批日志 id | `节点名-驳回` | 审批人（sys_user） |
+| 还原（restoreVersion） | `approval` | null | `还原自 vN` | 还原操作人 |
+| 直接保存（引擎 save） | `save` | `SAVE-时间戳` | `保存` | X-Role 角色（operator_id 空） |
+| 删除单据（引擎 delete） | `save`/`approval` | `DEL-时间戳`/审批日志 id | `删除单据`/`节点名-通过` | 角色/审批人 |
+
+### 5.3 身份映射（r7 决策③：注册表数值 ID）
+
+- `operator_id = sys_user.id`：操作者是人员 code（如 `order_operator`）时解析；**角色直操作**（X-Role 如 `admin`）时为空。
+- `role_id = role.id`：人员取其 `role_code` 对应角色；角色直操作取该角色。
+- `mock_user_id`：仅「模拟他人」场景填被模拟者 id；当前无真实模拟登录，**恒 null**（保留 bigint 设计）。
+
+### 5.4 查询 API（按 X-Role 脱敏）
+
+- `GET /api/audit/:moduleId/:recordId/log` —— 字段级完整审计（按变更先后 id 升序）；
+  无读权字段 `newValue='***'`（`masked=true`，`deleted` 行不脱敏）；operator/role 解析为展示名。
+- `GET /api/audit/:moduleId/:recordId/status-summary` —— 基于 status 的汇总：
+  `statusHistory[]`（status 变迁史）+ `batches[]`（按 ref_id 聚合，每批含 status 与字段变更）。
+- `GET /api/workflow/changes/:businessNo?role=` —— 审批对比（修改前→修改后）：
+  由**流程实例 baseline + payload** 推导，交引擎脱敏 + 漂移检测（不再依赖独立变更记录表）。
+
+### 5.5 版本历史/详情的推导（r7 决策①）
+
+- **版本列表** = orders 全部版本行 + `data_change_log` 主表变更元数据（摘要=字段:新值拼接、出处=submit 批次 ref_id、
+  操作人=首条日志身份、RESTORE 由 label 前缀判定）+ 当前版本标记。
+- **版本详情** = 按 `(logical_id, version)` 走引擎查询业务行（脱敏完整单据 DTO）+ 该物理行的主表变更记录。
+- **原子性**：版本行复制/提案应用在业务事务内；审计日志在**事务提交后**写入（单连接池避免死锁），失败仅告警不影响业务。
 
 ## 6. 身份与引用语义
 
 - **对外 record id = `logical_id`**：引擎查询响应主表行将 `id` remap 为 `logical_id`（前端/审批无感）。
 - 审批 `target_record_id`、前端编辑/删除、版本 API 路径参数全部用 `logical_id`。
-- 物理 id 仅引擎内部用于定位版本行与子表外键。
+- 物理 id 仅引擎内部用于定位版本行与子表外键；`data_change_log.record_id` 存物理行 id、`root_id` 存逻辑 id。
 
 ## 7. 引擎行为契约
 
@@ -159,14 +201,14 @@ CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(busine
 |---|---|
 | 列表查询 | 主表注入「当前版本」谓词（§4），历史/取消版本不出现 |
 | 详情查询 `id`(=logical_id) | `WHERE logical_id=? AND status<>-99 ORDER BY version DESC LIMIT 1`；`?version=N` 可查任意版本（含历史/在途/取消）；子表按该物理 id 级联 |
-| 直接保存（非审批） | 仅当前 `status=0`（草稿）允许原地更新；`(0,99)`/99/-99 一律拒绝（须走变更审批） |
-| 发起变更（当前已归档 99/-99） | 校验无在途 → 复制当前主表+明细+标签 → 新版本行（version=max+1、status=1、应用提案）→ 成为当前；写 sys_document_change(PENDING) |
-| 发起变更（当前草稿 0） | 原地应用提案、status→1；写 sys_document_change(PENDING)（不产生新版本） |
-| 提交审批 / 节点推进 | 当前版本行 status：0→1；每节点通过推进到步骤序号；与 workflow instance 同步 |
-| 审批通过（终审） | 当前版本行 status → **99**（归档）；变更记录 APPLIED；历史版本零改动 |
-| 驳回/撤回 | 当前在途版本 status → **-99**（取消归档）；当前回退上一未取消版本；变更记录 REJECTED |
-| 还原历史版本 | 复制目标版本主表+明细+标签 → 新版本（version=max+1、status=99、source=RESTORE、变更记录 APPLIED），不破坏版本链 |
-| 删除单据 | 按 logical_id 删除全部版本的主表行及明细/标签 |
+| 直接保存（非审批） | 仅当前 `status=0`（草稿）允许原地更新；`(0,99)`/99/-99 一律拒绝（须走变更审批）；commit 后写字段级 save 审计 |
+| 发起变更（当前已归档 99/-99） | 校验无在途 → 复制当前主表+明细+标签 → 新版本行（version=max+1、status=1、应用提案）→ 成为当前；写 submit 审计（diff+status） |
+| 发起变更（当前草稿 0） | 原地应用提案、status→1；写 submit 审计（不产生新版本） |
+| 提交审批 / 节点推进 | 当前版本行 status：0→1；每节点通过推进到步骤序号；每次变迁写 status 审计（节点名-通过） |
+| 审批通过（终审） | 当前版本行 status → **99**（归档）；写 status 审计；历史版本零改动 |
+| 驳回/撤回 | 当前在途版本 status → **-99**（取消归档）；当前回退上一未取消版本；写 status 审计（节点名-驳回） |
+| 还原历史版本 | 复制目标版本主表+明细+标签 → 新版本（version=max+1、status=99、label=还原自 vN），不破坏版本链；写还原 diff+status 审计 |
+| 删除单据 | 按 logical_id 删除全部版本的主表行及明细/标签；每物理版本行写一条 deleted 审计 |
 | order_no 查重 | 创建/生成新版本前对当前版本行校验单号唯一 |
 
 ## 8. 存量库迁移（SQLite 需重建表以改约束/类型）
@@ -175,21 +217,21 @@ CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(busine
    `DROP orders; RENAME orders_new TO orders;` 建 §4 索引。
 2. **归档值对齐（r6，幂等）**：`UPDATE orders SET status=99 WHERE status=100; UPDATE ... status=-99 WHERE status=-100;`
    重建 `ux_orders_one_in_approval`（`status>0 AND status<99`）。
-3. **变更记录下沉（r6）**：drop 配置库 `sys_change_patch` / `sys_document_version`（用户约定不保留存量 JSON）；
-   业务库建 `sys_document_change`（§5）。
+3. **审计表替换（r7）**：drop 配置库 `sys_change_patch` / `sys_document_version`（r6）；
+   **drop 业务库 `sys_document_change`**（r7，用户约定替换不保留）；业务库建 `data_change_log` + `idx_root`（§5）。
 4. **order_items / order_tags**：无需改动。
-5. **迁移幂等**：orders 以 logical_id 列判定；归档值 UPDATE / 索引重建 / 建表均幂等。
+5. **迁移幂等**：orders 以 logical_id 列判定；归档值 UPDATE / 索引重建 / 建表删表均幂等。
 6. **种子与前端**：种子 status=0 草稿；前端 status 值→文案映射（99/-99）。
 
 ## 9. 复用与扩展收益
 
-- **脱敏自动生效**：版本查询走引擎 → 列级权限按角色脱敏。
+- **脱敏自动生效**：版本查询与审计日志均按角色列级脱敏。
 - **渲染零新增**：版本详情/在途提案返回与正常查询一致的嵌套 DTO → 前端复用 `DynamicTable`/`DynamicForm`。
-- **SQL 可对比**：版本差异、提案 vs 上一版差异用 SQL/引擎直接计算。
-- **业务库自包含（r6）**：变更明细 + 版本行同库原子落库；跨模块版本审计统一查 `sys_document_change`。
+- **SQL 可对比**：版本差异用 SQL/引擎直接计算；审计按 `idx_root(root_table, root_id, id)` 高效检索。
+- **业务库自包含**：审计与版本行同库；跨模块统一查 `data_change_log`（module_code/root_table 定位）。
 - **schema 演进一致**：业务表加列自动适用所有版本（同表）。
-- **审计友好**：历史版本不可变；取消版本以 -99 保留；变更明细在 sys_document_change。
-- **扩展性**：新模块主表带 `logical_id`/`version` + 数值 status + 两索引，子表照旧，变更记录复用同一张表。
+- **审计友好**：字段级、只存新值、批次可聚合（ref_id）、status 变迁可汇总；历史版本不可变，取消版本以 -99 保留。
+- **扩展性**：新模块主表带 `logical_id`/`version` + 数值 status + 两索引，子表照旧，审计复用同一张表。
 
 ## 10. 风险与注意
 
@@ -198,36 +240,46 @@ CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(busine
 - 物理 id 变化：对外引用切到 logical_id（引擎 remap 后前端无感）。
 - status 语义（VARCHAR→INTEGER 生命周期，归档 99/-99）：前端映射、workflow 回写、回归用例同步适配。
 - 冻结/在途锁定：引擎写入路径 + 前端按钮态共同落实（99/-99 禁改、(0,99) 禁重复发起）。
+- 审计日志在事务提交后写入（单连接池防死锁）：极端情况下业务成功而日志缺失仅告警，不回滚业务。
 - 迁移涉及表重建，需事务/备份保护；演示库可全新重建规避。
 
 ---
 
-## 11. 实施落地与验证（r6）
+## 11. 实施落地（r7）
 
 **后端（lumina-server）**
-- `sql/init_business.sql`：orders 版本化 DDL + 3 索引（单在途 `<99`）+ 种子 (1,1,0)/(2,2,0)/(3,3,0)；**新增 sys_document_change**；子表不动。
-- `sql/init_config.sql`：field_meta 5=status(NUMBER)、24=logical_id、25=version；editor 对 5/24/25 perm=4；**移除 sys_change_patch / sys_document_version**。
-- `engine.service.ts`：`resolveVersionRow`/`applyCurrentVersionFilter`/order_no 查重 谓词 `status<>-99`；save 仅草稿可直存；对外 id=logical_id。
-- `document-version.service.ts`：变更记录全部走业务库 `sys_document_change`；`beginChange`（INSERT 建 v1 / 草稿原地 / 冻结复制→max+1，版本行+变更记录**同一业务事务**）、
-  `advanceStatus`、`finalizeChange`(→99+APPLIED)、`cancelChange`(→-99+REJECTED)、`listVersions`(业务行+变更元数据+isCurrent)、
-  `getVersion`(引擎脱敏+patch)、`restoreVersion`(复制→status=99 RESTORE)、`getChangeSet`(业务变更记录+引擎脱敏)。
-  `copyVersionRow`/`applyProposal` 接受调用方事务；junction 去重（subTables 跳过 relations.junctionTable）。
-- `workflow.service.ts`：发起守卫（0<status<99 拒重复发起）；start commit 后 `beginChange(businessNo,1)`；handleTask commit 后 `syncVersionLifecycle`
-  （macro 99→finalize / -99→cancel / 1→advanceStatus）。引擎调用一律在 config 事务 commit 之后。
-- `database.service.ts`：`ensureChangeVersionTables`（drop 配置库两旧表 + 建业务库 sys_document_change）；
-  `ensureOrderVersioning`（orders 重建回填 + 归档值 100→99/-100→-99 幂等 + 单在途索引 `<99` + 元数据/权限补齐）。
+- `src/audit/data-change-log.service.ts`（新增）：`resolveIdentity`（code→注册表 ID）、`snapshot`/`logDiff`
+  （主表字段 diff + 子表签名多重集 diff + 中间表集合 diff）、`logStatus`、`logDelete`、`decorate`（JSON 解析+脱敏+身份名）、
+  `getChangeLog`/`getRecordChanges`/`getStatusSummary`。同批共享 op_time/身份/source/ref_id/label。
+- `src/audit/data-change-log.module.ts` / `data-change-log.controller.ts`（新增）：`GET /audit/:moduleId/:recordId/log`、
+  `GET /audit/:moduleId/:recordId/status-summary`（X-Role 脱敏）；注册进 AppModule。
+- `engine.service.ts`：构造注入 DataChangeLogService；save 前捕获快照、**commit 后** logDiff（source=save）；
+  delete **commit 后** logDelete（每物理版本行 deleted，支持传入审批身份）。
+- `document-version.service.ts`：去除 sys_document_change 读写——`beginChange`（INSERT/草稿原地/冻结复制）commit 后
+  写 submit diff+status；`advanceStatus`/`finalizeChange`/`cancelChange` 写 approval status（approvalCtx 取最近审批日志：
+  操作人/节点名-通过/驳回，ref_id=日志 id）；`restoreVersion` 写还原 diff+status；`listVersions`/`getVersion` 由
+  orders 版本行 + data_change_log 推导；`getChangeSet` 由实例 baseline+payload 推导（引擎脱敏+漂移检测）。
+- `database.service.ts`：`ensureChangeVersionTables` 改为 drop `sys_document_change` + 建 `data_change_log`（§5 DDL）+ `idx_root`。
+- `sql/init_business.sql`：sys_document_change DDL 替换为 data_change_log；`sql/init_config.sql` 注释同步。
+- `workflow.service.ts`：钩子时序不变（config 事务 commit 后调用），注释同步。
 
 **前端（lumina-vue）**
-- `DynamicTable.vue`：隐藏 logical_id/version 列；status 数值→文案徽章（0 草稿 / 审批中·步骤N / 99 审批完结 / -99 取消）。
-- `DynamicForm.vue`：版本系统/生命周期列不录入不提交；按 status 门禁（0 可直存；归档禁直存提示走变更；在途锁定）；`readonly`+`version` props 供版本详情复用。
-- `VersionHistory.vue`：版本列表含全部版本行 + 生命周期状态徽章 + 来源（还原）；仅非当前且已定稿（0/99）版本可还原；详情复用 DynamicForm 只读渲染。
-- `api/version.js`：getVersion 传 `X-Role` 按角色脱敏。
+- 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
+  operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-**验证（全部通过）**
+## 12. 验证（r7，全部通过）
+
 - 双端 `npm run build` exit 0。
+- 存量迁移实查：业务库 `sys_document_change` 移除、`data_change_log` 建立（DDL/idx_root 与 §5 一致）。
 - 全生命周期探针 **32/32**：草稿直存→发起 status=1→节点过 status=2→终审 **99** 归档→冻结再变更 v2→
   版本列表/脱敏详情(viewer remark='***')→restore v1→v3(RESTORE)→驳回 v4=**-99** 当前回退 v3。
-- 变更对比探针 **6/6**：getChangeSet 从业务库 sys_document_change 读取，amount 1500→8888.88、remark 变更、viewer 脱敏。
+- **字段级审计探针 42/42**（probe-audit，取代旧 probe-changeset）：
+  save 批次（同批 ref_id/op_time、角色身份 role_id、主表/子表/中间表逐字段、不记 status、ISO 毫秒）；
+  editor 增量 diff（子表删/增、链接删/增、未变不记、无写权字段不入日志）；
+  submit 批次（人员 operator_id=4/role_id=4、status=1）；审批对比（baseline 推导 100→8888.88、viewer 脱敏）；
+  节点 status 日志（订单主管审批-通过 op=5、财务审核-通过 op=6、ref_id=审批日志 id）；
+  status 汇总（statusHistory [1,2,99]、批次聚合）；viewer 审计脱敏（remark='***'）；
+  冻结再变更（日志指向 v2 物理行）；还原（RESTORE 批次、admin_sys→operator_id=1）；
+  驳回（status=-99 节点名-驳回）；删除（4 版本行 deleted）。
 - 既有回归 **E2E 10 + P0 24 + P1 14 + P2 27 全过**。
-- 存量迁移验证：配置库两旧表移除、业务库 sys_document_change 建立、orders 归档值 100→99、单在途索引重建 `<99`。
-- 交付态 DB 全新初始化（3 草稿、0 审批实例、0 变更记录、6 用户/6 角色）。
+- 交付态 DB 全新初始化（3 草稿、0 审批实例、0 审计日志、6 用户/6 角色）。

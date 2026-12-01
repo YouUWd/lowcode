@@ -3,7 +3,7 @@ import { DocumentVersionService } from './document-version.service';
 
 /**
  * 单据版本 API：版本历史、版本详情、还原历史版本。
- * 版本即业务表版本行；变更明细与版本元数据存于业务库 sys_document_change。
+ * 版本即业务表版本行；字段级变更审计存于业务库 data_change_log。
  * 版本详情走引擎按 (logical_id, version) 查询并按角色脱敏。
  */
 @Controller('document')

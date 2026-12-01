@@ -2,6 +2,7 @@ import { Injectable, Inject, NotFoundException, BadRequestException } from '@nes
 import { Knex } from 'knex';
 import { ModulesService } from '../modules/modules.service';
 import { PermissionsService } from '../permissions/permissions.service';
+import { DataChangeLogService } from '../audit/data-change-log.service';
 import { QueryPayload } from './engine.dto';
 
 @Injectable()
@@ -11,6 +12,7 @@ export class EngineService {
     @Inject('CONFIG_DB') private readonly configDb: Knex,
     private readonly permissionsService: PermissionsService,
     private readonly modulesService: ModulesService,
+    private readonly changeLogService: DataChangeLogService,
   ) {}
 
   /** 主表是否版本化 (含 logical_id + version 列) */
@@ -466,6 +468,12 @@ export class EngineService {
       logicalId = cur.logical_id;
     }
 
+    // 审计：捕获变更前快照 (版本化；INSERT 前像为空)
+    let auditBefore: any = null;
+    if (versioned) {
+      auditBefore = isUpdate ? await this.changeLogService.snapshot(meta, physicalId) : { main: {}, subs: {}, junctions: {} };
+    }
+
     const trx = await this.knex.transaction();
     try {
       const mainFieldsToSave: Record<string, any> = {};
@@ -617,6 +625,17 @@ export class EngineService {
       }
 
       await trx.commit();
+      // 审计：字段级变更日志 (直接保存 source=save)
+      if (versioned) {
+        try {
+          const auditAfter = await this.changeLogService.snapshot(meta, mainRecordId);
+          await this.changeLogService.logDiff(meta, logicalId, auditBefore, auditAfter, mainRecordId, {
+            operatorCode: roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
+          });
+        } catch (e) {
+          console.warn(`[Audit] 直接保存变更日志写入失败 (不影响保存): ${(e as Error).message}`);
+        }
+      }
       // 版本化：对外返回逻辑 id (前端/审批继续用 id 字段，无感)
       return versioned ? logicalId : mainRecordId;
     } catch (e) {
@@ -743,7 +762,7 @@ export class EngineService {
     return (v === null || v === undefined) ? '' : v;
   }
 
-  async deleteModuleRecord(moduleId: string, id: number | string) {
+  async deleteModuleRecord(moduleId: string, id: number | string, auditCtx?: { operatorCode?: string | null; source?: string; refId?: string | null; label?: string | null }) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -777,6 +796,19 @@ export class EngineService {
       }
 
       await trx.commit();
+      // 审计：单据删除 (每个物理版本行一条 deleted)
+      if (versioned) {
+        try {
+          await this.changeLogService.logDelete(meta, id, physicalIds.filter((p: any) => p !== -1), {
+            operatorCode: auditCtx?.operatorCode ?? null,
+            source: auditCtx?.source ?? 'save',
+            refId: auditCtx?.refId ?? `DEL-${Date.now()}`,
+            label: auditCtx?.label ?? '删除单据',
+          });
+        } catch (e) {
+          console.warn(`[Audit] 删除变更日志写入失败 (不影响删除): ${(e as Error).message}`);
+        }
+      }
       return true;
     } catch (e) {
       await trx.rollback();

@@ -112,7 +112,7 @@ export class WorkflowService {
         submitter_id: data.submitterId,
       });
 
-      // 变更明细 (baseline + patch) 由 beginChange 在业务库 sys_document_change 落库 (配置事务提交后)
+      // 字段级变更明细由 beginChange 在业务库 data_change_log 落库 (配置事务提交后)
 
       // 3. 根据节点类型生成微观 Task
       await this.generateTasksForNode(trx, businessNo, startNode);
