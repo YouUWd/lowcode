@@ -90,6 +90,7 @@ export class DatabaseService {
       await this.ensureFieldRequiredColumn();
       await this.ensureWorkflowRoles();
       await this.ensureWorkflowApprovalConfig();
+      await this.ensureUserRegistry();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -322,6 +323,41 @@ export class DatabaseService {
     }
     if (legacyNodes.length > 0) {
       console.log(`[数据库服务] ✓ 已回填 ${legacyNodes.length} 个审批节点的审批人配置`);
+    }
+  }
+
+  /**
+   * 兼容存量配置库：创建用户注册表 sys_user 并播种 (幂等)。
+   * 用户名录的事实来源，替代前端模拟身份与后端工作流临时桥接。
+   */
+  private async ensureUserRegistry(): Promise<void> {
+    const hasTable = await this.configDb.schema.hasTable('sys_user');
+    if (!hasTable) {
+      await this.configDb.schema.createTable('sys_user', (table) => {
+        table.increments('id').primary();
+        table.string('code', 64).notNullable().unique();
+        table.string('name', 128).notNullable();
+        table.string('role_code', 64).notNullable();
+        table.string('avatar_text', 16).nullable();
+        table.string('description', 255).nullable();
+        table.boolean('is_system').defaultTo(0);
+        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
+        table.timestamp('updated_at').defaultTo(this.configDb.fn.now());
+      });
+      console.log('[数据库服务] ✓ 已创建 sys_user 用户注册表');
+    }
+
+    const count = await this.configDb('sys_user').count<{ count: number }[]>({ count: '*' }).first();
+    if (Number(count?.count ?? 0) === 0) {
+      await this.configDb('sys_user').insert([
+        { code: 'admin_sys', name: '系统管理员', role_code: 'admin', avatar_text: '管', description: '系统预置', is_system: 1 },
+        { code: 'order_editor', name: '订单编辑员', role_code: 'editor', avatar_text: '编', description: '订单业务操作', is_system: 0 },
+        { code: 'order_viewer', name: '订单查看员', role_code: 'viewer', avatar_text: '查', description: '订单数据查看', is_system: 0 },
+        { code: 'order_operator', name: '订单经办人', role_code: 'order_operator', avatar_text: '经', description: '提交订单申请', is_system: 0 },
+        { code: 'order_manager_user', name: '订单主管', role_code: 'order_manager', avatar_text: '主', description: '审核订单申请', is_system: 0 },
+        { code: 'finance_reviewer_user', name: '财务审核员', role_code: 'finance_reviewer', avatar_text: '财', description: '复核订单金额', is_system: 0 },
+      ]);
+      console.log('[数据库服务] ✓ 已播种系统用户名录');
     }
   }
 }

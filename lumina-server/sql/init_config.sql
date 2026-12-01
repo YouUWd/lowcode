@@ -111,6 +111,19 @@ CREATE TABLE IF NOT EXISTS role (
     name VARCHAR(128)
 );
 
+-- 系统用户注册表 (人员名录的事实来源；替代前端模拟身份与后端临时桥接)
+CREATE TABLE IF NOT EXISTS sys_user (
+    id          INTEGER      PRIMARY KEY AUTOINCREMENT,
+    code        VARCHAR(64)  UNIQUE NOT NULL,   -- 人员标识 (如 order_manager_user)
+    name        VARCHAR(128) NOT NULL,          -- 显示名
+    role_code   VARCHAR(64)  NOT NULL,          -- 所属角色 (role.code)
+    avatar_text VARCHAR(16),                    -- 头像文字
+    description VARCHAR(255),                   -- 职责描述
+    is_system   BOOLEAN      DEFAULT 0,         -- 系统预置 (如管理员)
+    created_at  DATETIME     DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME     DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 全局字段权限表
 CREATE TABLE IF NOT EXISTS field_permission (
     id            INTEGER      PRIMARY KEY AUTOINCREMENT,
@@ -215,15 +228,24 @@ INSERT INTO relation_field_meta (relation_id, field_meta_id, cardinality) VALUES
 
 -- 数据角色 (数据中心 CRUD 模拟身份)
 INSERT INTO role (code, name) VALUES
-('admin',  '管理员'),
-('editor', '编辑员'),
-('viewer', '查看员');
+('admin',  '系统管理员'),
+('editor', '订单编辑员'),
+('viewer', '订单查看员');
 
 -- 审批流程角色 (与 sys_approval_chain_config.role_target 及前端流程身份对齐)
 INSERT INTO role (code, name) VALUES
 ('order_operator',   '订单经办人'),
 ('order_manager',    '订单主管'),
 ('finance_reviewer', '财务审核员');
+
+-- 系统用户种子 (与前端 identity 名录对齐；code 为人员标识，role_code 映射角色)
+INSERT INTO sys_user (code, name, role_code, avatar_text, description, is_system) VALUES
+('admin_sys',             '系统管理员',   'admin',            '管', '系统预置',       1),
+('order_editor',          '订单编辑员',   'editor',           '编', '订单业务操作',   0),
+('order_viewer',          '订单查看员',   'viewer',           '查', '订单数据查看',   0),
+('order_operator',        '订单经办人',   'order_operator',   '经', '提交订单申请',   0),
+('order_manager_user',    '订单主管',     'order_manager',    '主', '审核订单申请',   0),
+('finance_reviewer_user', '财务审核员',   'finance_reviewer', '财', '复核订单金额',   0);
 
 -- 1. admin 角色配置所有字段 7 (rwu) 权限
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)

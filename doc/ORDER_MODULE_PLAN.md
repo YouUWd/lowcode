@@ -261,7 +261,8 @@ erDiagram
   并行组按各分支模式汇聚（Fork-Join），全部分支完成才推进。
 - `handleTask`：**任务鉴权**——操作者须匹配任务指派对象（人员 id 或角色 code，经
   `normalizeOperator` 归一化），管理员放行；非指派身份返回 403。
-- 人员↔角色映射为临时桥接常量（与前端 `identity.js` 对齐），待 P2 用户注册表落地后改库加载。
+- ~~人员↔角色映射为临时桥接常量（与前端 `identity.js` 对齐），待 P2 用户注册表落地后改库加载。~~
+  → P2 已落地：桥接常量删除，映射改由 `sys_user` 注册表实时加载，见 §3.8。
 
 **全景 DTO 对齐 / 去硬编码**
 - panorama `nodes` 增 `approverType/roles/users/approveMode`，`tasks` 增 `assignee/assigneeType`，
@@ -286,6 +287,33 @@ erDiagram
 
 > 兼容演示：editor 有 orders 写权 + tags.name 可读 → 正常维护标签；viewer/流程角色只读 → 拒绝。
 > 既有 E2E（editor 级联保存/新建带标签）不受影响。
+
+### 3.8 用户注册表 / 真实身份加载（P2，已执行）
+
+**目标**：把 P0 的「临时身份桥接」换成以数据库为事实来源的用户注册表，前端身份名录改接口加载。
+
+**注册表（配置库 `sys_user`）**
+- 新表：`code`(唯一)/`name`/`role_code`/`avatar_text`/`description`/`is_system`/时间戳；
+  种子 6 人：`admin_sys→admin`、`order_editor→editor`、`order_viewer→viewer`、
+  `order_operator→order_operator`、`order_manager_user→order_manager`、`finance_reviewer_user→finance_reviewer`。
+- 角色种子名称同步为「系统管理员 / 订单编辑员 / 订单查看员」（+3 个流程角色不变）。
+- 存量库迁移：`ensureUserRegistry()` 启动时检测 `sys_user` 缺失则建表、空表则补种子（幂等，
+  不改动既有角色行与业务数据）；全新库由 `init_config.sql` 直接建表 seeding。
+
+**后端 IdentityModule（`src/identity/`）**
+- `GET /api/identity/users` / `roles` / `directory`：名录查询（原始结构返回，无包装）。
+- `getUserRoleMap` / `getRoleUserMap` / `normalizeOperator`：人员↔角色映射与操作者归一化，
+  供工作流鉴权复用；**支持传入事务** —— SQLite 单连接池下，事务内查询必须复用 `trx` 连接，
+  否则连接池死锁（`KnexTimeoutError`），已在 `handleTask → isTaskAuthorized → normalizeOperator`
+  全链路透传。
+- `workflow.service.ts`：删除 `WORKFLOW_USER_ROLE` / `WORKFLOW_ROLE_USER` 桥接常量，
+  `isTaskAuthorized` 改 async 库加载；鉴权语义不变（指派对象匹配 / 管理员放行 / 403）。
+
+**前端（lumina-vue）**
+- `src/api/identity.js`：名录接口封装；`App.vue` 初始化时 `loadIdentity()`。
+- `src/config/identity.js` 重写为**响应式名录**：数据（人员/角色的存在、名称、归属）来自
+  `/api/identity/directory`，原地更新导出数组与 4 张映射表，Header/设计器/流程节点透明刷新；
+  图标/配色/角色短码/分组等**展示元数据保留前端**按 code 叠加；接口失败回退内置种子，首屏不空白。
 
 ---
 
@@ -319,6 +347,15 @@ erDiagram
   - viewer、order_manager（只读）修改/清空关联均 400，且事务回滚后中间表不变；
   - editor 关联无效 id 999 → 400（引用完整性），回滚后不变；admin 不受限。
   - 既有 E2E `/tmp/verify.mjs` 仍 10/10（editor 级联保存/新建带标签正常）。
+- **用户注册表 P2 专项**（`/tmp/verify-p2.mjs`，21 项全过）：
+  - 名录接口：6 用户 / 6 角色、字段完整、`is_system` 标记、用户 `roleCode` 与角色表外键一致、
+    映射与种子一致；角色名称更新生效。
+  - 工作流鉴权走真实库：人员 code 经 `sys_user` 映射处理成功；角色 code 归一化为首个人员；
+    无关人员 / 未注册身份处理或驳回均 403（文案一致）；管理员（`admin`/`admin_sys`）放行；
+    通过链路 99、驳回链路 −99。
+  - **存量库迁移**：删除 `sys_user` 表模拟旧库后重启 → 自动建表补种子（6 人），
+    既有审批实例全部保留；全流程后名录仍 6/6（幂等，无重复种子）。
+  - 回归：E2E 10/10、P0 24/24、P1 14/14 全过（桥接常量删除后行为不变）。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
 > 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。
@@ -330,7 +367,7 @@ erDiagram
 | 阶段 | 事项 | 说明 |
 |---|---|---|
 | ~~P0~~ | ~~工作流引擎落地~~ | ✅ 已完成，见 §3.6：配置读写 API + 设计器接入、逐审批人任务、或签/会签执行、任务鉴权、全景 DTO 对齐、去 `b2` 硬编码 |
-| P2 | 用户注册表 | 当前人员为前端模拟身份；建 `sys_user`（或接入认证）后 identity 名录可改为接口加载 |
+| ~~P2~~ | ~~用户注册表~~ | ✅ 已完成，见 §3.8：`sys_user` 注册表 + IdentityModule 名录接口，工作流鉴权与前端身份名录均改真实库加载（认证/登录仍为模拟切换，接入真实认证属后续增强） |
 | ~~P1~~ | ~~N:M 中间表写入鉴权~~ | ✅ 已完成，见 §3.7：关联修改权（中间表写权限 或 主表写能力）+ 右表可读 + 引用完整性，事务回滚兜底 |
 | P3 | 数据源路由 | `datasource_meta` 已注册 SQLITE 数据源，但连接仍固定两份 SQLite；按数据源动态建连后可支持多模块多库 |
 | ~~P3~~ | ~~遗留清理~~ | ✅ 已完成，见 §3.5：旧链路代码全部移除，MySQL/HR 设计资料归档至 `doc/legacy/` |

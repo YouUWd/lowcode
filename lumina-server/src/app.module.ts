@@ -10,6 +10,7 @@ import { DatabaseService } from './database/database.service';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { WorkflowModule } from './workflow/workflow.module';
 import { DiagramModule } from './diagram/diagram.module';
+import { IdentityModule } from './identity/identity.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { DiagramModule } from './diagram/diagram.module';
     MetadataModule,
     WorkflowModule,
     DiagramModule,
+    IdentityModule,
   ],
   controllers: [AppController],
   providers: [AppService],

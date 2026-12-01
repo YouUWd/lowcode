@@ -1,6 +1,7 @@
 import { Injectable, Inject, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Knex } from 'knex';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { IdentityService } from '../identity/identity.service';
 
 export class WorkflowStartPayload {
   moduleId: string;
@@ -23,23 +24,6 @@ export class WorkflowConfigPayload {
   nodes: any[];
 }
 
-/**
- * 人员 <-> 角色映射桥接 (与前端 config/identity.js 的 WORKFLOW_USERS 对齐)。
- * 当前后端尚未建用户注册表 (P2)，此处为临时桥接；接入 sys_user/认证后应改为从库加载。
- */
-const WORKFLOW_USER_ROLE: Record<string, string> = {
-  admin_sys: 'admin',
-  order_operator: 'order_operator',
-  order_manager_user: 'order_manager',
-  finance_reviewer_user: 'finance_reviewer',
-};
-const WORKFLOW_ROLE_USER: Record<string, string> = {
-  admin: 'admin_sys',
-  order_operator: 'order_operator',
-  order_manager: 'order_manager_user',
-  finance_reviewer: 'finance_reviewer_user',
-};
-
 const safeJsonParse = (str: any, defaultVal: any) => {
   try {
     return str ? JSON.parse(str) : defaultVal;
@@ -53,6 +37,7 @@ export class WorkflowService {
   constructor(
     @Inject('CONFIG_DB') private readonly configDb: Knex,
     private readonly eventEmitter: EventEmitter2,
+    private readonly identityService: IdentityService,
   ) {}
 
   /**
@@ -136,7 +121,7 @@ export class WorkflowService {
       }
 
       // 身份鉴权：操作者必须是该任务的指派对象 (或管理员)
-      if (!this.isTaskAuthorized(task, data.userId)) {
+      if (!(await this.isTaskAuthorized(task, data.userId, trx))) {
         throw new ForbiddenException('当前身份无权处理该审批任务');
       }
 
@@ -332,22 +317,11 @@ export class WorkflowService {
     }));
   }
 
-  /** 将操作者标识 (可能是人员 id 或角色 code) 归一化为 {role, user} */
-  private normalizeOperator(operatorId: string) {
-    if (WORKFLOW_USER_ROLE[operatorId] !== undefined) {
-      return { role: WORKFLOW_USER_ROLE[operatorId], user: operatorId };
-    }
-    if (WORKFLOW_ROLE_USER[operatorId] !== undefined) {
-      return { role: operatorId, user: WORKFLOW_ROLE_USER[operatorId] };
-    }
-    return { role: operatorId, user: operatorId };
-  }
-
-  /** 任务鉴权：操作者须匹配任务指派对象；管理员放行 */
-  private isTaskAuthorized(task: any, operatorId: string): boolean {
+  /** 任务鉴权：操作者须匹配任务指派对象；管理员放行。人员↔角色映射由用户注册表 (sys_user) 加载。 */
+  private async isTaskAuthorized(task: any, operatorId: string, trx: Knex.Transaction): Promise<boolean> {
     if (operatorId === 'admin' || operatorId === 'admin_sys') return true;
     if (!task.assignee) return true; // 兼容无指派的历史任务
-    const { role, user } = this.normalizeOperator(operatorId);
+    const { role, user } = await this.identityService.normalizeOperator(operatorId, trx);
     return task.assignee_type === 'user' ? task.assignee === user : task.assignee === role;
   }
 
