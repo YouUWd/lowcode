@@ -98,8 +98,8 @@
         </div>
       </div>
 
-      <!-- 3. SUB Tables Group (1:N One-to-Many cascade items) -->
-      <div v-for="sub in metaData.subTables" :key="sub.tableName" class="space-y-4">
+      <!-- 3. SUB Tables Group (1:N One-to-Many cascade items; N:M 中间表不在此编辑) -->
+      <div v-for="sub in editableSubTables" :key="sub.tableName" class="space-y-4">
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
             {{ sub.tableNameLabel || sub.tableName }} 明细列表 (1:N 一对多子表)
@@ -260,6 +260,15 @@ const mainTableFields = computed(() => {
   );
 });
 
+// 可编辑子表 = 1:N 子表 − N:M 中间表。
+// 中间表 (如 order_tags) 仍保留在 meta.subTables 供列表页明细抽屉只读展示，
+// 但表单不为其渲染编辑网格、不校验、不提交 —— 写入统一走 relations (标签多选)，
+// 否则保存时会对中间表双重写入 (子表全量覆盖 + 关系全删全插)。
+const editableSubTables = computed(() => {
+  const junctions = new Set((metaData.value.relations || []).map(r => r.junctionTable));
+  return (metaData.value.subTables || []).filter(s => !junctions.has(s.tableName));
+});
+
 // Helper to filter subTable columns, excluding PK and FK
 const getSubFields = (subTable) => {
   return subTable.fields.filter(f => 
@@ -304,7 +313,7 @@ const isFieldWritable = (tableName, columnName, itemId = null) => {
 // 当前角色在本表单中是否拥有任何可写字段 (viewer 等纯只读角色禁止提交)
 const hasAnyWritableField = computed(() => {
   if (props.activeRole === 'admin') return true;
-  const tables = [metaData.value.mainTable, ...metaData.value.subTables].filter(Boolean);
+  const tables = [metaData.value.mainTable, ...editableSubTables.value].filter(Boolean);
   return tables.some(t => {
     const tp = rolePermissions.value.find(x => x.tableName === t.tableName);
     return tp && tp.fields.some(f =>
@@ -489,7 +498,7 @@ const validateRequired = () => {
       }
     }
   }
-  for (const sub of metaData.value.subTables) {
+  for (const sub of editableSubTables.value) {
     const rows = formData.value[sub.tableName] || [];
     for (let i = 0; i < rows.length; i++) {
       for (const f of sub.fields) {
@@ -527,7 +536,7 @@ const buildSavePayload = () => {
     payload[main.tableName] = mainPayload;
   }
 
-  metaData.value.subTables.forEach(sub => {
+  editableSubTables.value.forEach(sub => {
     const rows = formData.value[sub.tableName] || [];
     payload[sub.tableName] = rows.map(row => {
       const item = {};

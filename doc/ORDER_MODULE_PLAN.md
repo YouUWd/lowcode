@@ -109,7 +109,7 @@ erDiagram
 
 | 端点 | 用途 | 本次变化 |
 |---|---|---|
-| `GET /api/module/:id/meta` | 模块结构 | 字段新增 `required`；关系新增 `rightTableLabel`；N:M 中间表不再重复出现在 `subTables`（见 §3.2） |
+| `GET /api/module/:id/meta` | 模块结构 | 字段新增 `required`；关系新增 `rightTableLabel`；N:M 中间表保留在 `subTables` 供明细抽屉只读展示，写入统一走 `relations`（见 §3.2） |
 | `POST /api/module/:id/query` | 列表/详情（X-Role 鉴权，嵌套返回） | 不变 |
 | `POST /api/module/:id/save` | 级联保存 | 不变；前端载荷改为权限感知构建 |
 | `DELETE /api/module/:id/:id` | 级联删除 | 不变 |
@@ -136,13 +136,16 @@ erDiagram
 ### 3.2 后端（最小配套）
 
 - `modules.service.ts`：字段 DTO 暴露 `required`；关系 DTO 暴露 `rightTableLabel`。
-- `modules.service.ts`（明细展开空数据修复）：`getModuleMeta` 将 N:M 中间表
-  （如 `order_tags`）从 `subTables` 中剔除——中间表是关系管道，数据视图经
-  `relations`（标签列/多选）展示与读写，配置视图在关系卡片展示「中间表: xxx」。
-  此前中间表同时出现在两处，导致：
-  1. 列表页多出「订单标签表 (明细)」列，而明细抽屉过滤 `id/*_id/时间戳` 后
-     中间表一列不剩，有行却看似**没有数据**；
-  2. 表单页渲染原始外键编辑网格，与标签多选双重管理，admin 保存时对中间表双重写入。
+- **明细抽屉空数据修复**（订单标签表展开无数据）：根因是抽屉可见列逻辑过滤
+  `id/*_id/时间戳` 后，纯外键中间表 `order_tags (id/order_id/tag_id)` 一列不剩，
+  接口有返回行却渲染成空表。最终方案（按用户要求**保留抽屉**）：
+  1. `modules.service.getModuleMeta`：中间表**保留**在 `subTables`，列表页
+     「订单标签表 (明细)」列与抽屉照常出现，只读展示原始关联行；
+  2. `DynamicTable.getSubTableVisibleFields`：可见列过滤为空时**回退展示全部字段**，
+     抽屉完整罗列 `id/order_id/tag_id`（无 READ 权限的角色按位掩码显示 `***`）；
+  3. `DynamicForm` 新增 `editableSubTables`（子表 − 中间表）：编辑网格、必填校验、
+     保存载荷、可写判定均跳过中间表——写入统一走标签多选 (`relations`)，
+     避免此前 admin 保存时对中间表的双重写入（子表覆盖 + 关系全删全插）。
 - `engine.service.ts` / `engine.controller.ts`：新增 `getRelationOptions`
   （`GET /module/:id/relation/:rightTable/options`，按角色列权限脱敏，上限 200 条）。
 - `database.service.ts`：新增两个幂等迁移，保证**存量库**与新建库行为一致：
@@ -164,7 +167,7 @@ erDiagram
 | `views/workflow/Detail.vue` | 删除死代码 `simulatorRoles`；角色/人员文案改用 identity 查找（F6、F9） |
 | `views/workflow/components/FlowNodes.vue` | 短码/文案改用 identity 查找 |
 | `views/data/index.vue` | 默认模块改为模块列表首项，空态守护（F2） |
-| `components/lowcode/DynamicForm.vue` | 必填改 `field.required`；textarea 用通用长文本命名约定；候选项走新接口（F3）；保存载荷权限感知构建 + 必填校验 + 数值归一化（F4）；子行权限位按“行是否有 id”判定（F5）；只读角色禁止提交；分组标题用元数据中文标签 |
+| `components/lowcode/DynamicForm.vue` | 必填改 `field.required`；textarea 用通用长文本命名约定；候选项走新接口（F3）；保存载荷权限感知构建 + 必填校验 + 数值归一化（F4）；子行权限位按“行是否有 id”判定（F5）；只读角色禁止提交；分组标题用元数据中文标签；`editableSubTables` 跳过 N:M 中间表（不渲染网格/不校验/不提交，写入走标签多选） |
 | `components/lowcode/DynamicTable.vue` | 金额/日期按 `dataType` 渲染；状态徽标进入主列表；修复 `require()`→ESM import；切换模块重置排序；关联列头用 `rightTableLabel`（F8）；明细抽屉可见列过滤后为空时回退展示全部字段（防御纯外键表空抽屉） |
 | `views/workflow/index.vue` | “发起新申请”改为元数据驱动对话框（模块/记录/动作/事由），移除假分页（F7、F9） |
 | `views/modules/Config.vue`、`components/AggregationSetup.vue` | HR 示例占位文案改为 Order 语境 |

@@ -166,19 +166,16 @@ export class ModulesService {
       }
     }
 
-    // N:M 中间表是关系管道，不作为普通明细子表重复暴露：
-    // - 数据视图通过 relations (如 tags) 展示与读写，引擎在保存时全删全插中间表；
-    // - 配置视图在关系卡片中展示中间表名 (中间表: xxx)；
-    // - 若仍留在 subTables，前端会渲染原始外键明细列/编辑网格，且保存时对中间表双重写入。
-    const junctionNames = new Set(relations.map(r => r.junctionTable));
-    const businessSubTables = subTables.filter(s => !junctionNames.has(s.tableName));
-
+    // 说明：N:M 中间表 (如 order_tags) 仍保留在 subTables 中，
+    // 供列表页「明细」抽屉只读展示原始关联行 (id/外键对)；
+    // 写入侧统一走 relations (引擎保存时全删全插中间表)，
+    // 表单 (DynamicForm) 不为中间表渲染编辑网格，避免双重写入。
     return {
       id: dbModule.id,
       name: dbModule.name,
       description: dbModule.description,
       mainTable,
-      subTables: businessSubTables,
+      subTables,
       joinTables,
       relations
     };
