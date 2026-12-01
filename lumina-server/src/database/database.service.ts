@@ -92,6 +92,7 @@ export class DatabaseService {
       await this.ensureWorkflowApprovalConfig();
       await this.ensureUserRegistry();
       await this.ensureApprovalBaseline();
+      await this.ensureChangeVersionTables();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -324,6 +325,48 @@ export class DatabaseService {
     }
     if (legacyNodes.length > 0) {
       console.log(`[数据库服务] ✓ 已回填 ${legacyNodes.length} 个审批节点的审批人配置`);
+    }
+  }
+
+  /**
+   * 兼容存量配置库：创建变更详情 (sys_change_patch) 与单据版本 (sys_document_version) 表。幂等。
+   */
+  private async ensureChangeVersionTables(): Promise<void> {
+    const hasPatch = await this.configDb.schema.hasTable('sys_change_patch');
+    if (!hasPatch) {
+      await this.configDb.schema.createTable('sys_change_patch', (table) => {
+        table.increments('id').primary();
+        table.string('business_no', 50).notNullable();
+        table.string('module_id', 50).notNullable();
+        table.string('target_entity', 100).notNullable();
+        table.string('target_record_id', 100).notNullable();
+        table.text('baseline').nullable();
+        table.text('patch').notNullable();
+        table.string('status', 20).defaultTo('PENDING');
+        table.integer('version_id').nullable();
+        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
+        table.timestamp('applied_at').nullable();
+      });
+      console.log('[数据库服务] ✓ 已创建 sys_change_patch 变更详情表');
+    }
+    const hasVersion = await this.configDb.schema.hasTable('sys_document_version');
+    if (!hasVersion) {
+      await this.configDb.schema.createTable('sys_document_version', (table) => {
+        table.increments('id').primary();
+        table.string('module_id', 50).notNullable();
+        table.string('target_entity', 100).notNullable();
+        table.string('target_record_id', 100).notNullable();
+        table.integer('version_no').notNullable();
+        table.string('business_no', 50).nullable();
+        table.integer('patch_id').nullable();
+        table.text('snapshot').notNullable();
+        table.text('change_summary').nullable();
+        table.string('source', 20).defaultTo('APPROVAL');
+        table.string('operator', 64).nullable();
+        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
+        table.unique(['target_entity', 'target_record_id', 'version_no']);
+      });
+      console.log('[数据库服务] ✓ 已创建 sys_document_version 单据版本表');
     }
   }
 

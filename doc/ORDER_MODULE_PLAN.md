@@ -117,7 +117,10 @@ erDiagram
 | `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
 | `/api/workflow/*` | 审批流 | P0 落地：`config` GET/PUT、panorama DTO、任务鉴权；P2：发起人/审批人注册表校验；`GET /instances` 支持 `moduleId/targetEntity/targetRecordId` 过滤到具体单据（见 §3.6 / §3.8 / §3.9） |
 | `GET /api/identity/users` / `roles` / `directory` | **P2 新增**：用户注册表名录 | 原始结构返回（无包装）；前端初始化加载，展示元数据按 code 叠加（见 §3.8） |
-| `GET /api/workflow/changes/:businessNo` | **新增**：变更内容对比（修改前→修改后） | 按 `X-Role` 脱敏；返回逐字段 before/after/changed/drifted + 漂移字段（见 §3.10） |
+| `GET /api/workflow/changes/:businessNo` | **新增**：变更内容对比（修改前→修改后） | 按 `X-Role` 脱敏；以独立 patch 存储为准，返回逐字段 before/after/changed/drifted + 漂移字段（见 §3.10 / §3.11） |
+| `GET /api/document/:moduleId/:recordId/versions` | **新增**：单据版本历史 | 每次审批通过生成新版本；含来源 APPROVAL/RESTORE、变更摘要（见 §3.11） |
+| `GET /api/document/:moduleId/:recordId/versions/:n` | **新增**：版本详情 | 完整单据快照（主表+子表+关联）+ 关联 patch |
+| `POST /api/document/:moduleId/:recordId/versions/:n/restore` | **新增**：还原历史版本 | 前向操作生成新版本（source=RESTORE），不破坏版本链 |
 
 ---
 
@@ -374,6 +377,35 @@ erDiagram
 - 同页嵌入两处：数据中心单据审批面板（事由下方）与审批中心 Detail 右栏顶部（任务调度台之前），
   审批人先看清改了什么再办理；脱敏角色取当前身份映射的数据角色。
 
+### 3.11 独立变更存储 + 单据版本化（已执行）
+
+**诉求**：变更详情应有独立存储，作为 **patch** 在审批通过后应用到单据；并引入**版本**概念，
+每次审批通过生成新版本，支持还原历史版本数据。
+
+**独立变更存储 `sys_change_patch`**
+- 结构化 field-level patch：`[{field, label, before, after}]`（仅业务字段差异，排除系统列）+ 基线快照；
+  状态机 `PENDING → APPLIED`，记录 `version_id/applied_at`。
+- `startProcess` 事务前 `preparePatch`（读元数据计算 delta，避免事务内读配置库死锁），
+  事务内 `savePatch` 与实例原子落库。变更对比 `getChangeSet` 改以 patch 存储为准
+  （由 baseline + patch 重建提案值，委托引擎脱敏/漂移检测），兼容无 patch 的历史实例。
+
+**审批通过应用 patch + 生成版本 `sys_document_version`**
+- `applyApprovedChange`（配置事务提交后）：仅将 patch 中的变更字段落库（无变更则跳过写入），
+  随后捕获**完整单据快照**（主表 + 子表 + 关联，admin 视角）生成新版本：
+  `version_no` 单据内递增、`source=APPROVAL`、关联 `business_no/patch_id`、变更摘要、操作人。
+- **每次审批通过生成一个新版本**（含确认性审批），patch 标记 APPLIED 并回填 version_id。
+
+**版本历史与还原**
+- `GET /document/:moduleId/:recordId/versions`（列表）、`/versions/:n`（完整快照 + patch）。
+- `POST /versions/:n/restore`：**前向操作**——将历史快照（剥离系统列、保留 id）经引擎级联保存
+  （主表+子表+关联一并还原），生成新版本 `source=RESTORE`、摘要「还原自 v{n}」，**不破坏版本链**。
+- 迁移 `ensureChangeVersionTables` 幂等建表；SQL schema 同步。
+
+**前端**
+- `api/version.js` + `VersionHistory.vue`：版本时间线（当前版本标记、审批/还原来源徽章、变更摘要、操作人/时间），
+  快照查看弹窗（主表逐字段 + 子表/关联行数），还原确认；接入单据页右栏（审批面板下方）。
+- 还原后 `formKey++` 强制表单重载展示还原数据，`refreshTrigger++` 刷新审批面板。
+
 ---
 
 ## 4. 验证（已执行）
@@ -435,6 +467,14 @@ erDiagram
     P0 假模块（无 meta）基线捕获失败优雅降级、不影响流转。
   - 回归：E2E 10/10、P0 24/24、P1 14/14、P2 27/27 全过（回写不破坏既有断言）；
     前后端构建 0 错误，ChangeDiff 等组件经 Vite 转换无错误。
+- **独立 patch 存储 + 版本化 + 还原**（`/tmp/probe-version.mjs`、`/tmp/probe-restore2.mjs`，全过）：
+  - 提案发起 → `sys_change_patch` 独立落库（patchId/patchStatus=PENDING/changedCount）；
+  - 审批通过 → patch 应用（amount 1500→8888.88）+ 生成 v1（source=APPROVAL，摘要「金额: 1500 → 8888.88」），
+    快照含子表 order_items（2 行）；二次审批生成 v2；
+  - 还原 v1 → 前向生成 v3（source=RESTORE），版本链 v3(RESTORE)→v2(APPROVAL)→v1(APPROVAL) 完整保留；
+  - 跨金额变更还原：v1=1111、v2=2222 → 还原 v1 → amount 回到 1111（金额可还原），子表保留。
+  - **存量库迁移**：删除两张新表后重启 → 自动重建，13 个审批实例保留。
+  - 回归：E2E 10/10、P0 24/24、P1 14/14、P2 27/27 全过；前后端构建 0 错误，VersionHistory 经 Vite 转换无错误。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
 > 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。

@@ -30,6 +30,7 @@
         </button>
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
           <DynamicForm 
+            :key="formKey"
             class="xl:col-span-2"
             :moduleId="selectedModuleId"
             :recordId="editingRecordId"
@@ -38,11 +39,18 @@
             @submit-approval="handleSubmitApproval"
             @cancel="backToList"
           />
-          <RecordApprovalPanel
-            :moduleId="selectedModuleId"
-            :recordId="editingRecordId"
-            :activeRole="appState.currentUserRole"
-          />
+          <div class="space-y-6">
+            <RecordApprovalPanel
+              :moduleId="selectedModuleId"
+              :recordId="editingRecordId"
+              :activeRole="appState.currentUserRole"
+            />
+            <VersionHistory
+              :moduleId="selectedModuleId"
+              :recordId="editingRecordId"
+              @restored="handleRestored"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -55,6 +63,7 @@ import { Database, ArrowLeft } from 'lucide-vue-next';
 import DynamicTable from '../../components/lowcode/DynamicTable.vue';
 import DynamicForm from '../../components/lowcode/DynamicForm.vue';
 import RecordApprovalPanel from '../../components/workflow/RecordApprovalPanel.vue';
+import VersionHistory from '../../components/workflow/VersionHistory.vue';
 import { modulesState, fetchModules } from '../../store/modules';
 import { appState } from '../../store/app';
 import { workflowApi } from '../../api/workflow';
@@ -63,6 +72,7 @@ import { workflowApi } from '../../api/workflow';
 const selectedModuleId = ref('');
 const viewMode = ref('list'); // 'list' | 'form'
 const editingRecordId = ref(null);
+const formKey = ref(0);
 
 const modulesList = ref([]);
 
@@ -115,6 +125,12 @@ const handleSubmitApproval = async ({ mainTable, recordId, payload }) => {
   } catch (e) {
     alert(e.response?.data?.message || e.message);
   }
+};
+
+// 还原历史版本后：强制表单重载展示还原后的数据，并刷新审批面板
+const handleRestored = () => {
+  formKey.value++;
+  appState.refreshTrigger++;
 };
 
 const backToList = () => {

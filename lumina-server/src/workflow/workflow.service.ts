@@ -3,6 +3,7 @@ import { Knex } from 'knex';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { IdentityService } from '../identity/identity.service';
 import { EngineService } from '../engine/engine.service';
+import { DocumentVersionService } from '../version/document-version.service';
 
 export class WorkflowStartPayload {
   moduleId: string;
@@ -40,6 +41,7 @@ export class WorkflowService {
     private readonly eventEmitter: EventEmitter2,
     private readonly identityService: IdentityService,
     private readonly engineService: EngineService,
+    private readonly versionService: DocumentVersionService,
   ) {}
 
   /**
@@ -69,6 +71,16 @@ export class WorkflowService {
         baseline = detail?.[data.targetEntity] ?? null;
       } catch (e) {
         console.warn(`[Workflow] 基线快照捕获失败 (不影响发起): ${(e as Error).message}`);
+      }
+    }
+
+    // 预备结构化 patch (事务前读元数据，避免事务内读配置库死锁)
+    let prepared: { baseline: any; patch: any[] } | null = null;
+    if (baseline && data.payload && data.targetEntity) {
+      try {
+        prepared = await this.versionService.preparePatch(data.moduleId, baseline, data.payload);
+      } catch (e) {
+        console.warn(`[Workflow] patch 预备失败 (不影响发起): ${(e as Error).message}`);
       }
     }
 
@@ -104,6 +116,14 @@ export class WorkflowService {
         macro_status: 1, // 1: 审批中
         submitter_id: data.submitterId,
       });
+
+      // 变更详情独立落库 (sys_change_patch)，与实例原子提交
+      if (prepared && data.targetEntity && data.targetRecordId) {
+        await this.versionService.savePatch(trx, {
+          businessNo, moduleId: data.moduleId, entity: data.targetEntity,
+          recordId: data.targetRecordId, baseline: prepared.baseline, patch: prepared.patch,
+        });
+      }
 
       // 3. 根据节点类型生成微观 Task
       await this.generateTasksForNode(trx, businessNo, startNode);
@@ -174,35 +194,11 @@ export class WorkflowService {
 
       await trx.commit();
       // 业务回写须在配置事务提交后执行 (引擎读配置库走独立连接，事务内调用会死锁)
-      await this.applyApprovedWriteback(businessNo);
+      await this.versionService.applyApprovedChange(businessNo);
       return { success: true };
     } catch (error) {
       await trx.rollback();
       throw error;
-    }
-  }
-
-  /**
-   * 审批通过后业务回写：将提案值落库 (仅 UPDATE 且携带载荷与目标记录)。
-   * 以 admin 身份写入；引擎按元数据字段过滤，系统列自动忽略。回写失败不阻断审批生效。
-   * 在配置事务提交后调用，避免引擎读配置库元数据/权限时耗尽单连接池。
-   */
-  private async applyApprovedWriteback(businessNo: string): Promise<void> {
-    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance || instance.macro_status !== 99 || instance.action_type !== 'UPDATE' || !instance.target_record_id) {
-      return;
-    }
-    const payloadParsed = safeJsonParse(instance.payload, {});
-    if (Object.keys(payloadParsed).length === 0) return;
-    try {
-      await this.engineService.saveModuleRecord(
-        instance.module_id,
-        { [instance.target_entity]: { ...payloadParsed, id: instance.target_record_id } },
-        'admin',
-      );
-      console.log(`[Workflow] 流程 ${businessNo} 审批通过，提案变更已回写业务表 ${instance.target_entity}#${instance.target_record_id}`);
-    } catch (e) {
-      console.error(`[Workflow] 流程 ${businessNo} 业务回写失败 (审批仍生效): ${(e as Error).message}`);
     }
   }
 
@@ -541,22 +537,7 @@ export class WorkflowService {
    * 变更内容对比 (审批人查看修改前→修改后)。委托引擎按元数据标签 + 角色脱敏组装。
    */
   async getChangeSet(businessNo: string, roleCode: string) {
-    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance) {
-      throw new NotFoundException(`流程实例不存在: ${businessNo}`);
-    }
-    const baseline = safeJsonParse(instance.baseline, null);
-    const payload = safeJsonParse(instance.payload, {});
-    const changeSet = await this.engineService.getChangeSet(
-      instance.module_id, instance.target_record_id, baseline, payload, roleCode || 'viewer',
-    );
-    return {
-      businessNo,
-      actionType: instance.action_type,
-      reason: instance.reason,
-      macroStatus: instance.macro_status,
-      ...changeSet,
-    };
+    return this.versionService.getChangeSet(businessNo, roleCode);
   }
 
   /**
