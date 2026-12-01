@@ -362,6 +362,30 @@ export class EngineService {
   }
 
   /**
+   * N:M 关联写入鉴权 (P1 收口)。
+   * 有权修改关联 = 管理员，或中间表外键列具备写权限 (显式配置)，
+   * 或主表具备写能力 (模块级：能编辑主记录即可维护其关联)。
+   * 中间表是引擎维护的关系管道，业务角色通常经主表编辑权间接获得关联维护权；
+   * 只读角色 (如 viewer/流程角色) 既无中间表写权限也无主表写能力 → 拒绝。
+   */
+  private canModifyRelation(rel: any, meta: any, roleCode: string, permMap: Map<string, number>, isUpdate: boolean): boolean {
+    if (roleCode === 'admin') return true;
+    const j = rel.junctionTable;
+    // 路径1：中间表外键列写权限 (全删全插需同时具备 CREATE 与 UPDATE)
+    const junctionWrite =
+      this.permissionsService.hasWritePermission(roleCode, j, rel.leftFk, permMap, false) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.rightFk, permMap, false) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.leftFk, permMap, true) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.rightFk, permMap, true);
+    if (junctionWrite) return true;
+    // 路径2：主表写能力 (模块级回退)
+    return meta.mainTable.fields.some((f: any) =>
+      f.columnName !== 'id' && f.columnName !== 'created_at' && f.columnName !== 'updated_at' &&
+      this.permissionsService.hasWritePermission(roleCode, meta.mainTable.tableName, f.columnName, permMap, isUpdate)
+    );
+  }
+
+  /**
    * 事务性一键级联保存记录（包含列级权限校验、一对多物理覆盖及多对多同步）
    */
   async saveModuleRecord(moduleId: string, data: any, roleCode: string) {
@@ -465,21 +489,42 @@ export class EngineService {
         }
       }
 
-      // 级联处理多对多关系 (RELATION)
+      // 级联处理多对多关系 (RELATION) — 写入鉴权收口 (P1)
       for (const rel of meta.relations) {
-        if (data[rel.rightTable] !== undefined) {
-          const incomingRelations = data[rel.rightTable] || [];
-          const targetIds = incomingRelations.map((r: any) => r.id).filter(Boolean);
+        if (data[rel.rightTable] === undefined) continue;
 
-          await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).delete();
-          
-          if (targetIds.length > 0) {
-            const junctionInserts = targetIds.map(tId => ({
-              [rel.leftFk]: mainRecordId,
-              [rel.rightFk]: tId
-            }));
-            await trx(rel.junctionTable).insert(junctionInserts);
+        const incomingRelations = data[rel.rightTable] || [];
+        const targetIds: any[] = [...new Set<any>(incomingRelations.map((r: any) => r.id).filter((v: any) => v !== null && v !== undefined))];
+
+        // 鉴权1：关联修改权 (中间表写权限 或 主表写能力)
+        if (!this.canModifyRelation(rel, meta, roleCode, permMap, isUpdate)) {
+          throw new BadRequestException(`当前角色无权修改模块关联 [${rel.rightTable}]`);
+        }
+
+        // 鉴权2：右表可读 (不能关联不可见的记录)
+        const rightDisplay = rel.displayField || rel.rightJoinColumn;
+        if (targetIds.length > 0 && !this.permissionsService.hasReadPermission(roleCode, rel.rightTable, rightDisplay, permMap)) {
+          throw new BadRequestException(`当前角色无权读取关联目标 [${rel.rightTable}]，不能建立关联`);
+        }
+
+        // 引用完整性：目标 id 必须真实存在于右表 (业务库无物理外键，引擎兜底)
+        if (targetIds.length > 0) {
+          const existing = await trx(rel.rightTable).whereIn(rel.rightJoinColumn, targetIds).select(rel.rightJoinColumn);
+          const existingIds = new Set(existing.map((e: any) => e[rel.rightJoinColumn]));
+          const missing = targetIds.filter((id: any) => !existingIds.has(id));
+          if (missing.length > 0) {
+            throw new BadRequestException(`关联 [${rel.rightTable}] 存在无效目标 id: ${missing.join(', ')}`);
           }
+        }
+
+        await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).delete();
+
+        if (targetIds.length > 0) {
+          const junctionInserts = targetIds.map(tId => ({
+            [rel.leftFk]: mainRecordId,
+            [rel.rightFk]: tId
+          }));
+          await trx(rel.junctionTable).insert(junctionInserts);
         }
       }
 
