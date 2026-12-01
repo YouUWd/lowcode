@@ -352,12 +352,15 @@ const ensureArray = (val) => {
 // Filter out system ID/audit fields to display clean data in Hover Cards
 const getSubTableVisibleFields = (sub) => {
   if (!sub || !sub.fields) return [];
-  return sub.fields.filter(f => 
+  const visible = sub.fields.filter(f => 
     f.columnName !== 'id' && 
     !f.columnName.endsWith('_id') &&
     f.columnName !== 'created_at' &&
     f.columnName !== 'updated_at'
   );
+  // 防御：纯外键表 (如 N:M 中间表) 过滤后可能一列不剩，
+  // 回退为展示全部字段，避免抽屉有行却看似"没有数据"。
+  return visible.length > 0 ? visible : sub.fields;
 };
 
 // Map semantic status text to nice UI tags
