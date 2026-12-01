@@ -1,4 +1,4 @@
-import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Knex } from 'knex';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
@@ -18,6 +18,35 @@ export class WorkflowTaskPayload {
   comment?: string;
   userId: string;
 }
+
+export class WorkflowConfigPayload {
+  nodes: any[];
+}
+
+/**
+ * 人员 <-> 角色映射桥接 (与前端 config/identity.js 的 WORKFLOW_USERS 对齐)。
+ * 当前后端尚未建用户注册表 (P2)，此处为临时桥接；接入 sys_user/认证后应改为从库加载。
+ */
+const WORKFLOW_USER_ROLE: Record<string, string> = {
+  admin_sys: 'admin',
+  order_operator: 'order_operator',
+  order_manager_user: 'order_manager',
+  finance_reviewer_user: 'finance_reviewer',
+};
+const WORKFLOW_ROLE_USER: Record<string, string> = {
+  admin: 'admin_sys',
+  order_operator: 'order_operator',
+  order_manager: 'order_manager_user',
+  finance_reviewer: 'finance_reviewer_user',
+};
+
+const safeJsonParse = (str: any, defaultVal: any) => {
+  try {
+    return str ? JSON.parse(str) : defaultVal;
+  } catch (e) {
+    return defaultVal;
+  }
+};
 
 @Injectable()
 export class WorkflowService {
@@ -106,6 +135,11 @@ export class WorkflowService {
         throw new NotFoundException('找不到待处理的任务，或已被处理/作废');
       }
 
+      // 身份鉴权：操作者必须是该任务的指派对象 (或管理员)
+      if (!this.isTaskAuthorized(task, data.userId)) {
+        throw new ForbiddenException('当前身份无权处理该审批任务');
+      }
+
       const nodeConfig = await trx('sys_approval_chain_config')
         .where({ id: task.node_id })
         .first();
@@ -140,17 +174,49 @@ export class WorkflowService {
   }
 
   /**
-   * 处理通过逻辑 (包含 Fork-Join 汇聚)
+   * 处理通过逻辑：按审批模式 (或签 OR / 会签 AND) 判定审批组完成，
+   * 并行组按分支汇聚 (Fork-Join)，全部完成后推进。
    */
   private async handlePass(trx: Knex.Transaction, businessNo: string, nodeConfig: any, currentTask: any) {
-    // 若当前是并行组分支，需要检查是否组内所有任务都已 PASS
-    if (nodeConfig.node_type === 'parallel_group') {
-      const pendingBranches = await trx('sys_approval_task')
-        .where({ business_no: businessNo, node_id: nodeConfig.id })
-        .whereNot('status', 'PASS');
-
-      if (pendingBranches.length > 0) {
-        // 汇聚未完成，按兵不动
+    if (nodeConfig.node_type === 'user_task') {
+      const mode = nodeConfig.approve_mode || 'OR';
+      if (mode === 'OR') {
+        // 或签：任意一人通过即完成，作废组内其余待办
+        await trx('sys_approval_task')
+          .where({ business_no: businessNo, node_id: nodeConfig.id, status: 'PENDING' })
+          .whereNot('id', currentTask.id)
+          .update({ status: 'INVALIDATED' });
+      } else {
+        // 会签：须组内全部通过
+        const groupTasks = await trx('sys_approval_task')
+          .where({ business_no: businessNo, node_id: nodeConfig.id });
+        if (!groupTasks.every(t => t.status === 'PASS')) {
+          console.log(`[Workflow] 会签节点 ${nodeConfig.node_name} 等待其余审批人...`);
+          return;
+        }
+      }
+    } else if (nodeConfig.node_type === 'parallel_group') {
+      const branches = safeJsonParse(nodeConfig.parallel_branches, []);
+      const branch = branches.find((b: any) => b.branch_id === currentTask.branch_id);
+      const mode = branch?.approveMode || 'OR';
+      if (mode === 'OR') {
+        // 分支内或签：作废本分支其余待办
+        await trx('sys_approval_task')
+          .where({ business_no: businessNo, node_id: nodeConfig.id, branch_id: currentTask.branch_id, status: 'PENDING' })
+          .whereNot('id', currentTask.id)
+          .update({ status: 'INVALIDATED' });
+      }
+      // 汇聚：所有分支均按各自模式完成才推进
+      const allTasks = await trx('sys_approval_task')
+        .where({ business_no: businessNo, node_id: nodeConfig.id });
+      const allComplete = branches.every((b: any) => {
+        const bt = allTasks.filter(t => t.branch_id === b.branch_id);
+        const m = b.approveMode || 'OR';
+        return m === 'OR'
+          ? bt.some(t => t.status === 'PASS')
+          : (bt.length > 0 && bt.every(t => t.status === 'PASS'));
+      });
+      if (!allComplete) {
         console.log(`[Workflow] 并行组 ${nodeConfig.node_name} 等待其他分支汇聚...`);
         return;
       }
@@ -158,10 +224,8 @@ export class WorkflowService {
 
     // 单节点通过，或并行组全部通过，寻找下一步
     if (nodeConfig.next_id === 0) {
-      // 流程结束
       await this.finalizeProcess(trx, businessNo);
     } else {
-      // 推进到下一步
       const nextNode = await trx('sys_approval_chain_config').where({ id: nodeConfig.next_id }).first();
       if (!nextNode) throw new Error('流转异常：找不到下一个节点配置');
       await this.generateTasksForNode(trx, businessNo, nextNode);
@@ -189,18 +253,15 @@ export class WorkflowService {
    * 流程完结，发布事件交还给业务系统
    */
   private async finalizeProcess(trx: Knex.Transaction, businessNo: string) {
-    // 1. 更新宏观状态
     await trx('sys_approval_instance')
       .where({ business_no: businessNo })
       .update({ macro_status: 99 }); // 已生效
 
     const instance = await trx('sys_approval_instance').where({ business_no: businessNo }).first();
-
-    // 2. 抛出特定模块的审批完成事件
     const payloadParsed = instance.payload ? JSON.parse(instance.payload) : {};
-    
+
     console.log(`[Workflow] 流程 ${businessNo} 终审通过，向全系统广播事件 workflow.process.approved.${instance.module_id}`);
-    
+
     this.eventEmitter.emit(`workflow.process.approved.${instance.module_id}`, {
       businessNo,
       moduleId: instance.module_id,
@@ -212,27 +273,224 @@ export class WorkflowService {
   }
 
   /**
-   * 核心：为特定节点生成 Task
+   * 核心：为特定节点按审批人配置生成 Task (逐角色/逐人员)。
+   * - user_task：一个审批组 (branch_id=null)，按 approver_type 展开为多条任务。
+   * - parallel_group：每个分支一个审批组 (branch_id)，各自展开。
    */
   private async generateTasksForNode(trx: Knex.Transaction, businessNo: string, nodeConfig: any) {
     if (nodeConfig.node_type === 'user_task') {
-      await trx('sys_approval_task').insert({
-        business_no: businessNo,
-        node_id: nodeConfig.id,
-        branch_id: null,
-        status: 'PENDING',
-      });
-    } else if (nodeConfig.node_type === 'parallel_group') {
-      const branches = JSON.parse(nodeConfig.parallel_branches || '[]');
-      const tasks = branches.map((b: any) => ({
-        business_no: businessNo,
-        node_id: nodeConfig.id,
-        branch_id: b.branch_id,
-        status: 'PENDING',
-      }));
+      const approvers = this.parseNodeApprovers(nodeConfig);
+      const tasks = this.buildApproverTasks(businessNo, nodeConfig.id, null, approvers);
       if (tasks.length > 0) {
         await trx('sys_approval_task').insert(tasks);
       }
+    } else if (nodeConfig.node_type === 'parallel_group') {
+      const branches = safeJsonParse(nodeConfig.parallel_branches, []);
+      const tasks: any[] = [];
+      for (const b of branches) {
+        const approvers = this.parseBranchApprovers(b);
+        tasks.push(...this.buildApproverTasks(businessNo, nodeConfig.id, b.branch_id, approvers));
+      }
+      if (tasks.length > 0) {
+        await trx('sys_approval_task').insert(tasks);
+      }
+    }
+  }
+
+  /** 解析节点审批人配置 (兼容旧 role_target 单角色) */
+  private parseNodeApprovers(nodeConfig: any) {
+    const approvers = safeJsonParse(nodeConfig.approvers, null);
+    return {
+      approverType: nodeConfig.approver_type || 'role',
+      roles: approvers?.roles || (nodeConfig.role_target ? [nodeConfig.role_target] : []),
+      users: approvers?.users || [],
+      approveMode: nodeConfig.approve_mode || 'OR',
+    };
+  }
+
+  /** 解析并行分支审批人配置 */
+  private parseBranchApprovers(branch: any) {
+    return {
+      approverType: branch.approverType || 'role',
+      roles: branch.roles || (branch.role_target ? [branch.role_target] : []),
+      users: branch.users || [],
+      approveMode: branch.approveMode || 'OR',
+    };
+  }
+
+  /** 按审批对象展开为任务行 (逐角色或逐人员) */
+  private buildApproverTasks(businessNo: string, nodeId: number, branchId: string | null, approvers: any) {
+    const isUser = approvers.approverType === 'user';
+    const list = (isUser ? approvers.users : approvers.roles) || [];
+    return list.map((code: string) => ({
+      business_no: businessNo,
+      node_id: nodeId,
+      branch_id: branchId,
+      assignee: code,
+      assignee_type: isUser ? 'user' : 'role',
+      status: 'PENDING',
+    }));
+  }
+
+  /** 将操作者标识 (可能是人员 id 或角色 code) 归一化为 {role, user} */
+  private normalizeOperator(operatorId: string) {
+    if (WORKFLOW_USER_ROLE[operatorId] !== undefined) {
+      return { role: WORKFLOW_USER_ROLE[operatorId], user: operatorId };
+    }
+    if (WORKFLOW_ROLE_USER[operatorId] !== undefined) {
+      return { role: operatorId, user: WORKFLOW_ROLE_USER[operatorId] };
+    }
+    return { role: operatorId, user: operatorId };
+  }
+
+  /** 任务鉴权：操作者须匹配任务指派对象；管理员放行 */
+  private isTaskAuthorized(task: any, operatorId: string): boolean {
+    if (operatorId === 'admin' || operatorId === 'admin_sys') return true;
+    if (!task.assignee) return true; // 兼容无指派的历史任务
+    const { role, user } = this.normalizeOperator(operatorId);
+    return task.assignee_type === 'user' ? task.assignee === user : task.assignee === role;
+  }
+
+  /** 链表排序 (基于 up_id/next_id) */
+  private orderChainNodes(allNodes: any[]): any[] {
+    const ordered: any[] = [];
+    let curr = allNodes.find(n => n.up_id == 0);
+    while (curr) {
+      ordered.push(curr);
+      const next = allNodes.find(n => n.up_id == curr.id);
+      if (next && !ordered.find(on => on.id == next.id)) {
+        curr = next;
+      } else {
+        curr = null;
+      }
+    }
+    return ordered;
+  }
+
+  /**
+   * 读取模块审批链配置 (供设计器加载，返回前端节点结构)
+   */
+  async getModuleConfig(moduleId: string) {
+    const allNodes = await this.configDb('sys_approval_chain_config')
+      .where({ module_id: moduleId })
+      .orderBy('id', 'asc');
+    const ordered = this.orderChainNodes(allNodes);
+
+    return {
+      moduleId,
+      nodes: ordered.map(n => {
+        const approvers = safeJsonParse(n.approvers, null);
+        const base: any = {
+          id: n.id,
+          name: n.node_name,
+          type: n.node_type,
+          approverType: n.approver_type || 'role',
+          roles: approvers?.roles || (n.role_target ? [n.role_target] : []),
+          users: approvers?.users || [],
+          approveMode: n.approve_mode || 'OR',
+        };
+        if (n.node_type === 'parallel_group') {
+          base.branches = safeJsonParse(n.parallel_branches, []);
+        }
+        return base;
+      }),
+    };
+  }
+
+  /**
+   * 保存模块审批链配置 (整体替换 + 重新串链)。
+   * 存在审批中实例时拒绝修改，避免运行中流程的节点引用被悬空。
+   */
+  async saveModuleConfig(moduleId: string, nodes: any[]) {
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      throw new BadRequestException('审批链至少需要一个节点');
+    }
+    this.validateConfigNodes(nodes);
+
+    const active = await this.configDb('sys_approval_instance')
+      .where({ module_id: moduleId, macro_status: 1 })
+      .count<{ count: number }[]>({ count: '*' })
+      .first();
+    if (Number(active?.count ?? 0) > 0) {
+      throw new BadRequestException('该模块存在审批中的流程实例，请先处理完毕再修改审批链配置');
+    }
+
+    const trx = await this.configDb.transaction();
+    try {
+      await trx('sys_approval_chain_config').where({ module_id: moduleId }).delete();
+
+      let prevId = 0;
+      const nodeIds: number[] = [];
+      for (const n of nodes) {
+        const approvers = { roles: n.roles || [], users: n.users || [] };
+        const [id] = await trx('sys_approval_chain_config').insert({
+          module_id: moduleId,
+          up_id: prevId,
+          next_id: 0,
+          node_name: n.name,
+          node_type: n.type,
+          approver_type: n.approverType || 'role',
+          approvers: JSON.stringify(approvers),
+          approve_mode: n.approveMode || 'OR',
+          role_target: (n.roles && n.roles[0]) || null,
+          parallel_branches: n.type === 'parallel_group' ? JSON.stringify(n.branches || []) : null,
+          re_approval_strategy: 'strict_reset',
+        });
+        if (prevId !== 0) {
+          await trx('sys_approval_chain_config').where({ id: prevId }).update({ next_id: id });
+        }
+        prevId = id;
+        nodeIds.push(id);
+      }
+
+      await trx.commit();
+      console.log(`[Workflow] 模块 ${moduleId} 审批链配置已保存 (${nodeIds.length} 个节点)`);
+      return { success: true, nodeIds };
+    } catch (error) {
+      await trx.rollback();
+      throw error;
+    }
+  }
+
+  /** 校验审批链节点配置 */
+  private validateConfigNodes(nodes: any[]) {
+    for (const n of nodes) {
+      if (!n.name || !String(n.name).trim()) {
+        throw new BadRequestException('节点名称不能为空');
+      }
+      if (!['user_task', 'parallel_group'].includes(n.type)) {
+        throw new BadRequestException(`非法节点类型: ${n.type}`);
+      }
+      if (n.type === 'user_task') {
+        this.validateApproverGroup(n, '节点');
+      } else {
+        if (!Array.isArray(n.branches) || n.branches.length === 0) {
+          throw new BadRequestException(`并行节点「${n.name}」至少需要一个分支`);
+        }
+        for (const b of n.branches) {
+          if (!b.branch_id) {
+            throw new BadRequestException(`并行节点「${n.name}」存在缺少 branch_id 的分支`);
+          }
+          this.validateApproverGroup(b, '分支');
+        }
+      }
+    }
+  }
+
+  /** 校验单个审批组 (节点或分支) 的指派与模式 */
+  private validateApproverGroup(g: any, label: string) {
+    const type = g.approverType || 'role';
+    if (!['role', 'user'].includes(type)) {
+      throw new BadRequestException(`${label}「${g.name || ''}」指派类型非法`);
+    }
+    if (type === 'role' && (!g.roles || g.roles.length === 0)) {
+      throw new BadRequestException(`${label}「${g.name || ''}」未指派角色`);
+    }
+    if (type === 'user' && (!g.users || g.users.length === 0)) {
+      throw new BadRequestException(`${label}「${g.name || ''}」未指派人员`);
+    }
+    if (!['OR', 'AND'].includes(g.approveMode || 'OR')) {
+      throw new BadRequestException(`${label}「${g.name || ''}」审批模式非法`);
     }
   }
 
@@ -246,36 +504,14 @@ export class WorkflowService {
     const tasks = await this.configDb('sys_approval_task').where({ business_no: businessNo });
     const logs = await this.configDb('sys_approval_log').where({ business_no: businessNo }).orderBy('id', 'asc');
 
-    // 获取该模块的完整审批链配置
     const allNodes = await this.configDb('sys_approval_chain_config')
       .where({ module_id: instance.module_id })
       .orderBy('id', 'asc');
+    const orderedNodes = this.orderChainNodes(allNodes);
 
-    // 简单的链表排序逻辑（基于 up_id/next_id）
-    const orderedNodes: any[] = [];
-    let curr = allNodes.find(n => n.up_id == 0);
-    while (curr) {
-      orderedNodes.push(curr);
-      const nextNode = allNodes.find(n => n.up_id == curr.id);
-      if (nextNode && !orderedNodes.find(on => on.id == nextNode.id)) {
-        curr = nextNode;
-      } else {
-        curr = null;
-      }
-    }
-
-    // 获取当前活跃的节点信息
     const activeTasks = tasks.filter(t => t.status === 'PENDING');
     const passedNodeIds = [...new Set(tasks.filter(t => t.status === 'PASS').map(t => t.node_id))];
     const invalidatedNodeIds = [...new Set(tasks.filter(t => t.status === 'INVALIDATED' || t.status === 'REJECT').map(t => t.node_id))];
-
-    const safeJsonParse = (str: any, defaultVal: any) => {
-      try {
-        return str ? JSON.parse(str) : defaultVal;
-      } catch (e) {
-        return defaultVal;
-      }
-    };
 
     return {
       businessNo,
@@ -285,22 +521,31 @@ export class WorkflowService {
       targetRecordId: instance.target_record_id,
       payload: safeJsonParse(instance.payload, {}),
       reason: instance.reason,
-      nodes: orderedNodes.map(n => ({
-        id: n.id,
-        name: n.node_name,
-        type: n.node_type,
-        rule: n.approval_rule,
-        role: n.role_target,
-        branches: safeJsonParse(n.parallel_branches, []),
-        status: activeTasks.some(at => at.node_id === n.id) ? 'ACTIVE' : 
-                (passedNodeIds.includes(n.id) ? 'PASSED' : 
-                (invalidatedNodeIds.includes(n.id) ? 'INVALIDATED' : 'PENDING'))
-      })),
+      nodes: orderedNodes.map(n => {
+        const approvers = safeJsonParse(n.approvers, null);
+        return {
+          id: n.id,
+          name: n.node_name,
+          type: n.node_type,
+          rule: n.approval_rule,
+          role: n.role_target,
+          approverType: n.approver_type || 'role',
+          roles: approvers?.roles || (n.role_target ? [n.role_target] : []),
+          users: approvers?.users || [],
+          approveMode: n.approve_mode || 'OR',
+          branches: safeJsonParse(n.parallel_branches, []),
+          status: activeTasks.some(at => at.node_id === n.id) ? 'ACTIVE' :
+                  (passedNodeIds.includes(n.id) ? 'PASSED' :
+                  (invalidatedNodeIds.includes(n.id) ? 'INVALIDATED' : 'PENDING'))
+        };
+      }),
       tasks: tasks.map(t => ({
         id: t.id,
         nodeId: t.node_id,
         branchId: t.branch_id,
-        status: t.status
+        status: t.status,
+        assignee: t.assignee,
+        assigneeType: t.assignee_type,
       })),
       logs: logs.map(l => ({
         action: l.action_type,
@@ -321,10 +566,9 @@ export class WorkflowService {
     const results: any[] = [];
 
     for (const inst of instances) {
-      // 聚合每个实例的当前待办节点名称
       const activeTasks = await this.configDb('sys_approval_task')
         .where({ business_no: inst.business_no, status: 'PENDING' });
-      
+
       let activeNodes: string[] = [];
       if (activeTasks.length > 0) {
         const nodeIds = [...new Set(activeTasks.map(t => t.node_id))];
@@ -351,7 +595,6 @@ export class WorkflowService {
     const tasks = await this.configDb('sys_approval_task')
       .where({ business_no: businessNo, status: 'PENDING' });
 
-    // Attach nodeConfig
     for (const task of tasks) {
       task.nodeConfig = await this.configDb('sys_approval_chain_config')
         .where({ id: task.node_id })
@@ -361,9 +604,10 @@ export class WorkflowService {
   }
 
   /**
-   * 模拟业务数据变更，触发靶向回退
+   * 模拟业务数据变更，触发靶向回退 (通用：按并行组配置选取目标分支，不再硬编码 b2)。
+   * 可指定 branchId；缺省取最后一个分支。
    */
-  async mockDataChange(businessNo: string) {
+  async mockDataChange(businessNo: string, branchId?: string) {
     console.log(`[Workflow] 模拟数据变更，触发靶向回退: ${businessNo}`);
     const trx = await this.configDb.transaction();
     try {
@@ -372,27 +616,33 @@ export class WorkflowService {
         throw new BadRequestException('该流程未在审批中，无法触发回退');
       }
 
-      // 为了演示靶向回退：
       // 1. 将当前所有的 PENDING 任务作废
       await trx('sys_approval_task')
         .where({ business_no: businessNo, status: 'PENDING' })
         .update({ status: 'INVALIDATED' });
 
-      // 2. 找到配置的"并行组"节点 进行靶向回退
-      const parallelNode = await trx('sys_approval_chain_config').where({ module_id: instance.module_id, node_type: 'parallel_group' }).first();
+      // 2. 找到配置的并行组节点，按配置选取目标分支进行靶向回退
+      const parallelNode = await trx('sys_approval_chain_config')
+        .where({ module_id: instance.module_id, node_type: 'parallel_group' })
+        .first();
+      let targetBranchName = '相关并联分支';
       if (parallelNode) {
-        // 作废财务分支 (假设 b2 是财务) 的通过状态，而保留 IT 的通过状态
-        await trx('sys_approval_task')
-          .where({ business_no: businessNo, node_id: parallelNode.id, branch_id: 'b2', status: 'PASS' })
-          .update({ status: 'INVALIDATED' });
+        const branches = safeJsonParse(parallelNode.parallel_branches, []);
+        const target = branches.find((b: any) => b.branch_id === branchId) || branches[branches.length - 1];
+        if (target) {
+          targetBranchName = target.name || target.branch_id;
+          // 作废目标分支的通过状态，保留其他分支
+          await trx('sys_approval_task')
+            .where({ business_no: businessNo, node_id: parallelNode.id, branch_id: target.branch_id, status: 'PASS' })
+            .update({ status: 'INVALIDATED' });
 
-        // 重新生成 b2 (财务) 的待办任务
-        await trx('sys_approval_task').insert({
-          business_no: businessNo,
-          node_id: parallelNode.id,
-          branch_id: 'b2',
-          status: 'PENDING',
-        });
+          // 按审批人配置重新生成目标分支的待办任务
+          const approvers = this.parseBranchApprovers(target);
+          const tasks = this.buildApproverTasks(businessNo, parallelNode.id, target.branch_id, approvers);
+          if (tasks.length > 0) {
+            await trx('sys_approval_task').insert(tasks);
+          }
+        }
       }
 
       // 3. 记录日志
@@ -400,7 +650,7 @@ export class WorkflowService {
         business_no: businessNo,
         action_type: 'reject',
         operator: 'Engine',
-        comment: '检测到业务数据被修改。已触发靶向回退机制，作废[财务/部分并联]等相关节点的确认状态，重新发回原节点审批。',
+        comment: `检测到业务数据被修改。已触发靶向回退机制，作废「${targetBranchName}」等相关节点的确认状态，重新发回原节点审批。`,
         is_system: true,
       });
 

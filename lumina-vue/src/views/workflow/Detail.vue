@@ -532,7 +532,12 @@ const getTargetRoleLabel = (task) => {
 const hasPermission = (task) => {
   if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
   if (appState.simulationMode === 'user' && appState.currentWorkflowUser === 'admin_sys') return true;
-  
+
+  // 优先按任务指派对象精确匹配 (引擎按审批人配置逐角色/逐人员生成任务)
+  if (task.assigneeType === 'role') return currentUserRole.value === task.assignee;
+  if (task.assigneeType === 'user') return currentUser.value === task.assignee;
+
+  // 兼容无指派的历史任务：回退到节点级判定
   const node = currentDetail.value?.nodes?.find(n => n.id == task.nodeId);
   if (!node) return false;
   

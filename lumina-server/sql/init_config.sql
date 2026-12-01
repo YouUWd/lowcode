@@ -281,6 +281,10 @@ CREATE TABLE IF NOT EXISTS sys_approval_chain_config (
     node_type VARCHAR(50) DEFAULT 'user_task',
     approval_rule VARCHAR(50) DEFAULT NULL,
     role_target VARCHAR(50) DEFAULT NULL,
+    -- 审批人配置 (平台按配置生成多审批人任务并执行或签/会签)
+    approver_type VARCHAR(20) DEFAULT 'role',   -- role | user
+    approvers TEXT DEFAULT NULL,                -- JSON {roles:[...], users:[...]}
+    approve_mode VARCHAR(10) DEFAULT 'OR',      -- OR(或签) | AND(会签)
     role_approval_percent INTEGER DEFAULT NULL,
     parallel_branches TEXT DEFAULT NULL,
     re_approval_strategy VARCHAR(50) DEFAULT 'strict_reset',
@@ -312,6 +316,9 @@ CREATE TABLE IF NOT EXISTS sys_approval_task (
     business_no VARCHAR(50) NOT NULL,
     node_id INTEGER NOT NULL,
     branch_id VARCHAR(50) DEFAULT NULL,
+    -- 任务指派对象 (按审批人配置逐人/逐角色生成)
+    assignee VARCHAR(100) DEFAULT NULL,
+    assignee_type VARCHAR(20) DEFAULT NULL,     -- role | user
     status VARCHAR(50) DEFAULT 'PENDING',
     approvers_list VARCHAR(1000) DEFAULT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -338,7 +345,7 @@ CREATE INDEX IF NOT EXISTS idx_sys_approval_log_business ON sys_approval_log(bus
 -- 审批流 DEMO 种子数据 (Order 模块两级审批链)
 -- ============================================================
 INSERT INTO sys_approval_chain_config 
-(id, module_id, up_id, next_id, node_name, node_type, role_target, parallel_branches, re_approval_strategy)
+(id, module_id, up_id, next_id, node_name, node_type, role_target, approver_type, approvers, approve_mode, parallel_branches, re_approval_strategy)
 VALUES 
-(1, 'Order', 0, 2, '订单主管审批', 'user_task', 'order_manager', NULL, 'strict_reset'),
-(2, 'Order', 1, 0, '财务审核', 'user_task', 'finance_reviewer', NULL, 'strict_reset');
+(1, 'Order', 0, 2, '订单主管审批', 'user_task', 'order_manager', 'role', '{"roles":["order_manager"],"users":[]}', 'OR', NULL, 'strict_reset'),
+(2, 'Order', 1, 0, '财务审核', 'user_task', 'finance_reviewer', 'role', '{"roles":["finance_reviewer"],"users":[]}', 'OR', NULL, 'strict_reset');

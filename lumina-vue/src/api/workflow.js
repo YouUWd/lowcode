@@ -37,9 +37,23 @@ export const workflowApi = {
   },
 
   /**
-   * 模拟数据变更触发回退
+   * 模拟数据变更触发回退 (可指定目标分支 branchId)
    */
-  mockDataChange(businessNo) {
-    return client.post(`/workflow/mock-data-change/${businessNo}`);
+  mockDataChange(businessNo, branchId) {
+    return client.post(`/workflow/mock-data-change/${businessNo}`, branchId ? { branchId } : {});
+  },
+
+  /**
+   * 读取模块审批链配置 (设计器加载)
+   */
+  getConfig(moduleId) {
+    return client.get(`/workflow/config/${moduleId}`);
+  },
+
+  /**
+   * 保存模块审批链配置 (设计器发布)
+   */
+  saveConfig(moduleId, nodes) {
+    return client.put(`/workflow/config/${moduleId}`, { nodes });
   }
 };

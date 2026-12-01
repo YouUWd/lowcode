@@ -89,6 +89,7 @@ export class DatabaseService {
       await this.ensureOrderModuleAndWorkflow();
       await this.ensureFieldRequiredColumn();
       await this.ensureWorkflowRoles();
+      await this.ensureWorkflowApprovalConfig();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -259,6 +260,9 @@ export class DatabaseService {
         node_name: '订单主管审批',
         node_type: 'user_task',
         role_target: 'order_manager',
+        approver_type: 'role',
+        approvers: JSON.stringify({ roles: ['order_manager'], users: [] }),
+        approve_mode: 'OR',
         re_approval_strategy: 'strict_reset',
       });
       const [financeNodeId] = await trx('sys_approval_chain_config').insert({
@@ -268,11 +272,56 @@ export class DatabaseService {
         node_name: '财务审核',
         node_type: 'user_task',
         role_target: 'finance_reviewer',
+        approver_type: 'role',
+        approvers: JSON.stringify({ roles: ['finance_reviewer'], users: [] }),
+        approve_mode: 'OR',
         re_approval_strategy: 'strict_reset',
       });
       await trx('sys_approval_chain_config')
         .where('id', managerNodeId)
         .update({ next_id: financeNodeId });
     });
+  }
+
+  /**
+   * 兼容存量配置库：为审批链配置补充审批人/审批模式列，为任务表补充指派对象列，
+   * 并按既有 role_target 回填审批人配置 (单角色或签)。幂等。
+   */
+  private async ensureWorkflowApprovalConfig(): Promise<void> {
+    const chainHasApproverType = await this.configDb.schema.hasColumn('sys_approval_chain_config', 'approver_type');
+    if (!chainHasApproverType) {
+      await this.configDb.schema.alterTable('sys_approval_chain_config', (table) => {
+        table.string('approver_type', 20).defaultTo('role');
+        table.text('approvers').nullable();
+        table.string('approve_mode', 10).defaultTo('OR');
+      });
+      console.log('[数据库服务] ✓ sys_approval_chain_config 已补充 approver_type/approvers/approve_mode 列');
+    }
+
+    const taskHasAssignee = await this.configDb.schema.hasColumn('sys_approval_task', 'assignee');
+    if (!taskHasAssignee) {
+      await this.configDb.schema.alterTable('sys_approval_task', (table) => {
+        table.string('assignee', 100).nullable();
+        table.string('assignee_type', 20).nullable();
+      });
+      console.log('[数据库服务] ✓ sys_approval_task 已补充 assignee/assignee_type 列');
+    }
+
+    // 回填：既有单角色节点 → 审批人配置 (role_target → roles[0])，默认或签
+    const legacyNodes = await this.configDb('sys_approval_chain_config')
+      .whereNull('approvers')
+      .whereNotNull('role_target');
+    for (const node of legacyNodes) {
+      await this.configDb('sys_approval_chain_config')
+        .where('id', node.id)
+        .update({
+          approver_type: node.approver_type || 'role',
+          approvers: JSON.stringify({ roles: [node.role_target], users: [] }),
+          approve_mode: node.approve_mode || 'OR',
+        });
+    }
+    if (legacyNodes.length > 0) {
+      console.log(`[数据库服务] ✓ 已回填 ${legacyNodes.length} 个审批节点的审批人配置`);
+    }
   }
 }

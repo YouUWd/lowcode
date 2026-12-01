@@ -235,6 +235,40 @@ erDiagram
   整体移至 `doc/legacy/database/`，附 `doc/legacy/README.md` 说明存档性质与事实来源；
   `database.service.ts` 初始化注释同步指向 `sql/init_*.sql`。
 
+### 3.6 工作流引擎落地（P0，已执行）
+
+此前设计器可配置「多选角色/人员 + 或签/会签 + 并行分支」，但引擎几乎不消费这些配置
+（每节点仅 1 条任务、无审批人、无 OR/AND 判定、无任务鉴权、全景 DTO 缺字段、回退硬编码 `b2`）。
+本次让引擎真正按配置执行：
+
+**Schema 与迁移**
+- `sys_approval_chain_config` 增 `approver_type`(role/user)、`approvers`(JSON `{roles,users}`)、
+  `approve_mode`(OR/AND)；`sys_approval_task` 增 `assignee`、`assignee_type`。
+- `init_config.sql` 种子与 `database.service.ensureWorkflowApprovalConfig()` 幂等迁移同步：
+  存量库自动补列，并按既有 `role_target` 回填单角色或签配置。
+
+**配置 API（设计器读写）**
+- `GET /api/workflow/config/:moduleId`：按链表序返回前端节点结构（含 branches）。
+- `PUT /api/workflow/config/:moduleId`：整体替换 + 重新串链（up_id/next_id），含节点/分支
+  指派与模式校验；**存在审批中实例时拒绝修改**，避免运行中流程节点引用悬空。
+- `Designer.vue` 接入：`onMounted` 加载当前模块配置、`发布流程` 真实保存（替换 alert 桩），
+  头部展示作用模块标识。
+
+**引擎执行**
+- `generateTasksForNode`：按审批人配置**逐角色/逐人员**生成任务（user_task 一组、
+  parallel_group 每分支一组），任务落 `assignee/assignee_type`。
+- `handlePass`：或签 OR 任意一人通过即完成并作废组内其余待办；会签 AND 须组内全部通过；
+  并行组按各分支模式汇聚（Fork-Join），全部分支完成才推进。
+- `handleTask`：**任务鉴权**——操作者须匹配任务指派对象（人员 id 或角色 code，经
+  `normalizeOperator` 归一化），管理员放行；非指派身份返回 403。
+- 人员↔角色映射为临时桥接常量（与前端 `identity.js` 对齐），待 P2 用户注册表落地后改库加载。
+
+**全景 DTO 对齐 / 去硬编码**
+- panorama `nodes` 增 `approverType/roles/users/approveMode`，`tasks` 增 `assignee/assigneeType`，
+  与 `Detail.vue`/`FlowNodes.vue` 契约一致；`Detail.hasPermission` 优先按任务指派对象精确匹配。
+- `mockDataChange` 靶向回退改为按并行组配置选取目标分支（可传 `branchId`，缺省末分支），
+  按审批人配置重生成任务，移除 `b2` 硬编码与「财务」专属文案。
+
 ---
 
 ## 4. 验证（已执行）
@@ -253,6 +287,15 @@ erDiagram
 - **存量库迁移路径**（模拟旧库：删除 `is_required` 列与三个流程角色后重启）：
   - 启动日志出现「field_meta 已补充 is_required 列」，必填标记按业务库 schema 自动回填；
   - 流程角色与其全字段只读权限自动补齐，`finance_reviewer` 查询恢复正常。
+- **工作流引擎 P0 专项**（`/tmp/verify-p0.mjs`，24 项全过）：
+  - 配置保存/加载 round-trip、空角色校验 400；会签节点逐角色生成 2 任务、带 assignee；
+  - 会签 AND：一人通过不推进、全过才推进；非指派身份处理任务 403；
+  - 或签 OR：一人通过即完结、其余任务 INVALIDATED；
+  - 并行组 Fork-Join：分支或签 + 分支会签，全分支汇聚才推进（99）；
+  - 靶向回退通用化：缺省取末分支重生成 PENDING、保留其他分支 PASS、日志含目标分支名；
+  - 审批中实例存在时改配置被拒 400。
+  - 既有 E2E `/tmp/verify.mjs` 仍 10/10；**迁移路径**（删除新列退化为旧 schema 后重启）
+    自动补列并按 `role_target` 回填，Order 流程仍正常终审通过（99）。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
 > 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。
@@ -263,7 +306,7 @@ erDiagram
 
 | 阶段 | 事项 | 说明 |
 |---|---|---|
-| P2 | 流程设计器保存 API | `Designer.vue` 目前仅本地编排；需要 `sys_approval_chain_config` 的读写接口与校验（up/next 链、并行分支 JSON） |
+| ~~P0~~ | ~~工作流引擎落地~~ | ✅ 已完成，见 §3.6：配置读写 API + 设计器接入、逐审批人任务、或签/会签执行、任务鉴权、全景 DTO 对齐、去 `b2` 硬编码 |
 | P2 | 用户注册表 | 当前人员为前端模拟身份；建 `sys_user`（或接入认证）后 identity 名录可改为接口加载 |
 | P2 | N:M 中间表写入鉴权 | `saveModuleRecord` 的 junction 全删全插未做列权限校验，可按 `order_tags` 字段权限或模块级写权限收口 |
 | P3 | 数据源路由 | `datasource_meta` 已注册 SQLITE 数据源，但连接仍固定两份 SQLite；按数据源动态建连后可支持多模块多库 |
