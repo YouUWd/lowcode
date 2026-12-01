@@ -10,7 +10,7 @@ import * as path from 'path';
  * 1. configDb (配置数据库): 存储模块配置、字段映射、权限配置等系统配置数据
  * 2. businessDb (业务数据库): 存储业务数据
  * 
- * 初始化方式：直接读取 doc/database/ 下的 SQL 脚本文件并执行。
+ * 初始化方式：直接读取 sql/ 下的 init_config.sql / init_business.sql 并执行。
  */
 @Injectable()
 export class DatabaseService {
@@ -87,6 +87,8 @@ export class DatabaseService {
       }
 
       await this.ensureOrderModuleAndWorkflow();
+      await this.ensureFieldRequiredColumn();
+      await this.ensureWorkflowRoles();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -119,6 +121,82 @@ export class DatabaseService {
     } finally {
       db.client.releaseConnection(connection);
     }
+  }
+
+  /**
+   * 兼容存量配置库：补充 field_meta.is_required 列，
+   * 并依据业务库物理 schema (NOT NULL 且无默认值的业务列) 回填必填标记。
+   * 幂等：列已存在时仅回填 is_required=0 且物理列必填的记录。
+   */
+  private async ensureFieldRequiredColumn(): Promise<void> {
+    const hasColumn = await this.configDb.schema.hasColumn('field_meta', 'is_required');
+    if (!hasColumn) {
+      await this.configDb.schema.alterTable('field_meta', (table) => {
+        table.integer('is_required').notNullable().defaultTo(0);
+      });
+      console.log('[数据库服务] ✓ field_meta 已补充 is_required 列');
+    }
+
+    const tables = await this.configDb('table_meta').select('id', 'table_name');
+    for (const t of tables) {
+      const exists = await this.businessDb.schema.hasTable(t.table_name);
+      if (!exists) continue;
+
+      const columns: Array<{ name: string; notnull: number; dflt_value: any; pk: number }> =
+        await this.businessDb.raw(`PRAGMA table_info(${t.table_name})`);
+
+      const requiredColumns = columns
+        .filter(c =>
+          c.pk === 0 &&
+          c.notnull === 1 &&
+          c.dflt_value === null &&
+          c.name !== 'id' &&
+          !c.name.endsWith('_id'),
+        )
+        .map(c => c.name);
+
+      if (requiredColumns.length > 0) {
+        await this.configDb('field_meta')
+          .where('table_meta_id', t.id)
+          .whereIn('column_name', requiredColumns)
+          .update({ is_required: 1 });
+      }
+    }
+  }
+
+  /**
+   * 兼容存量配置库：注册 Order 审批链使用的流程角色，
+   * 并授予全字段只读 (4) 权限，保证审批人可查阅订单上下文。
+   */
+  private async ensureWorkflowRoles(): Promise<void> {
+    const workflowRoles = [
+      { code: 'order_operator', name: '订单经办人' },
+      { code: 'order_manager', name: '订单主管' },
+      { code: 'finance_reviewer', name: '财务审核员' },
+    ];
+
+    await this.configDb.transaction(async (trx) => {
+      for (const role of workflowRoles) {
+        const existing = await trx('role').where('code', role.code).first();
+        if (!existing) {
+          await trx('role').insert(role);
+        }
+
+        const granted = await trx('field_permission')
+          .where('role_code', role.code)
+          .select('field_meta_id');
+        const grantedIds = new Set(granted.map((g: any) => g.field_meta_id));
+
+        const allFields = await trx('field_meta').select('id');
+        const missing = allFields
+          .filter((f: any) => !grantedIds.has(f.id))
+          .map((f: any) => ({ field_meta_id: f.id, role_code: role.code, perm_value: 4 }));
+
+        if (missing.length > 0) {
+          await trx('field_permission').insert(missing);
+        }
+      }
+    });
   }
 
   private async ensureOrderModuleAndWorkflow(): Promise<void> {

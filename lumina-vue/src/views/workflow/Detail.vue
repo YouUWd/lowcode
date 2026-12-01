@@ -178,11 +178,9 @@ import {
   ClipboardList, 
   Lock, 
   CheckCircle2, 
-  XCircle, 
-  UserCog,
-  Wallet, 
-  Shield 
+  XCircle
 } from 'lucide-vue-next';
+import { getRoleLabel, getUserLabel } from '../../config/identity';
 
 const route = useRoute();
 const router = useRouter();
@@ -219,13 +217,6 @@ watch([() => appState.currentWorkflowRole, () => appState.currentWorkflowUser, (
 
 const taskComments = ref({});
 const elements = shallowRef([]);
-
-const simulatorRoles = [
-  { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-500 bg-rose-50 border-rose-200' },
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: UserCog, color: 'text-sky-600 bg-sky-50 border-sky-200' },
-  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: UserCog, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' }
-];
 
 const quickComments = [
   '核对无误，同意批准。',
@@ -526,36 +517,16 @@ const getTargetRoleLabel = (task) => {
     const type = node.approverType || 'role';
     const mode = node.approveMode === 'AND' ? '会签' : '或签';
     if (type === 'user' && node.users && node.users.length) {
-      const userLabels = {
-        order_operator: '订单经办人',
-        order_manager_user: '订单主管',
-        finance_reviewer_user: '财务审核员'
-      };
-      return `${node.users.map(u => userLabels[u] || u).join(', ')} (${mode})`;
+      return `${node.users.map(u => getUserLabel(u)).join(', ')} (${mode})`;
     }
     if (node.roles && node.roles.length) {
-      const roleLabels = {
-        order_operator: '订单经办人',
-        order_manager: '订单主管',
-        finance_reviewer: '财务审核员'
-      };
-      return `${node.roles.map(r => roleLabels[r] || r).join(', ')} (${mode})`;
+      return `${node.roles.map(r => getRoleLabel(r)).join(', ')} (${mode})`;
     }
-    const roleLabels = {
-      order_operator: '订单经办人',
-      order_manager: '订单主管',
-      finance_reviewer: '财务审核员'
-    };
-    return roleLabels[node.role] || node.role || '未知';
+    return node.role ? getRoleLabel(node.role) : '未知';
   }
   const branches = node.branches || [];
   const branchRole = branches.find(x => x.branch_id == task.branchId || x.branch_id == task.branch_id)?.role_target || 'unknown';
-  const roleLabels = {
-    order_operator: '订单经办人',
-    order_manager: '订单主管',
-    finance_reviewer: '财务审核员'
-  };
-  return roleLabels[branchRole] || branchRole;
+  return getRoleLabel(branchRole);
 };
 
 const hasPermission = (task) => {

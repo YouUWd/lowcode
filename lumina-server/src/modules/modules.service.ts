@@ -1,49 +1,7 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { Knex } from 'knex';
 
-export type TransformerEnv = 'none' | 'backend' | 'frontend';
-
-export interface Mapping {
-  displayName: string;
-  logicalField: string;
-  physicalFields: Array<{
-    entity: string;
-    field: string;
-  }>;
-  transformer: string | null;
-  transformerEnv: TransformerEnv;
-  renderIcon: string;
-  renderType: string;
-}
-
 export type RelationType = '1:1' | '1:N' | 'N:1';
-
-export interface EntityRelation {
-  id: string;
-  name: string;
-  desc: string;
-  status: string;
-  relationType: RelationType;
-  joinCondition: {
-    left: string;
-    right: string;
-  };
-}
-
-export interface ModuleConfig {
-  id: string;
-  name: string;
-  desc: string;
-  entity: string;
-  count: number;
-  active: boolean;
-  primaryEntity: {
-    name: string;
-    desc: string;
-  };
-  entities: EntityRelation[];
-  mappings: Mapping[];
-}
 
 @Injectable()
 export class ModulesService {
@@ -79,6 +37,14 @@ export class ModulesService {
       });
     }
     return result;
+  }
+
+  /**
+   * 按 ID 读取模块基础记录 (轻量存在性校验，供模块维护接口使用)
+   */
+  async getModuleById(id: string): Promise<any | null> {
+    const row = await this.knex('module_meta').where('id', id).first();
+    return row || null;
   }
 
   /**
@@ -120,6 +86,7 @@ export class ModulesService {
         columnName: f.column_name,
         label: f.label || f.column_name,
         dataType: f.data_type,
+        required: !!f.is_required,
         queryOp: f.column_name === 'id' ? 'EQ' : (f.data_type === 'STRING' ? 'LIKE' : 'EQ')
       }));
     };
@@ -184,6 +151,7 @@ export class ModulesService {
               relations.push({
                 id: rightMeta.id,
                 name: rightMeta.table_name,
+                rightTableLabel: rightMeta.display_name || rightMeta.table_name,
                 leftTable: mainTableMeta.table_name,
                 rightTable: rightMeta.table_name,
                 junctionTable: junctionMeta.table_name,
@@ -249,114 +217,6 @@ export class ModulesService {
       }
     }
     return null;
-  }
-
-  /**
-   * 获取模块完整配置（包含实体和全量字段映射）
-   */
-  async getModuleConfig(id: string): Promise<ModuleConfig | null> {
-    console.log(`[模块服务] 查询模块配置: ${id}`);
-    
-    const dbModule = await this.knex('module_meta')
-      .where('id', id)
-      .first();
-
-    if (!dbModule) {
-      return null;
-    }
-
-    // 查询包含的表
-    const moduleTables = await this.knex('module_table_meta')
-      .join('table_meta', 'module_table_meta.table_meta_id', 'table_meta.id')
-      .where('module_table_meta.module_id', id)
-      .orderBy('module_table_meta.sort_order', 'asc')
-      .select('table_meta.*');
-
-    if (moduleTables.length === 0) {
-      return {
-        id: dbModule.id,
-        name: dbModule.name,
-        desc: dbModule.description,
-        entity: '',
-        count: 0,
-        active: true,
-        primaryEntity: { name: '', desc: '' },
-        entities: [],
-        mappings: [],
-      };
-    }
-
-    const primaryTable = moduleTables[0];
-    const associatedTables = moduleTables.slice(1);
-
-    const entities: EntityRelation[] = [];
-    const mappings: Mapping[] = [];
-
-    // 处理主表字段 (方案A：自动生成)
-    const primaryFields = await this.knex('field_meta').where('table_meta_id', primaryTable.id);
-    primaryFields.forEach(f => {
-      mappings.push({
-        displayName: f.label || f.column_name,
-        logicalField: f.column_name, // 主表字段名作为默认逻辑字段名
-        physicalFields: [{ entity: primaryTable.table_name, field: f.column_name }],
-        transformer: null,
-        transformerEnv: 'none',
-        renderIcon: '',
-        renderType: 'text',
-      });
-    });
-
-    // 处理关联表
-    for (const assocTable of associatedTables) {
-      // 尝试自动推断关系
-      const relInfo = await this.resolveRelation(primaryTable.table_name, assocTable.table_name);
-      
-      entities.push({
-        id: assocTable.id.toString(),
-        name: assocTable.table_name,
-        desc: assocTable.display_name || '',
-        status: 'active',
-        relationType: relInfo ? relInfo.relationType : '1:1',
-        joinCondition: {
-          left: relInfo ? relInfo.left : 'id', // 兜底
-          right: relInfo ? relInfo.right : 'id'
-        },
-      });
-
-      // 处理关联表字段 (方案A：自动生成)
-      const assocFields = await this.knex('field_meta').where('table_meta_id', assocTable.id);
-      assocFields.forEach(f => {
-        // 为了防止逻辑字段名冲突，加上表名作为前缀
-        const logicalName = `${assocTable.table_name}_${f.column_name}`;
-        mappings.push({
-          displayName: f.label ? `${assocTable.display_name}-${f.label}` : logicalName,
-          logicalField: logicalName, 
-          physicalFields: [{ entity: assocTable.table_name, field: f.column_name }],
-          transformer: null,
-          transformerEnv: 'none',
-          renderIcon: '',
-          renderType: 'text',
-        });
-      });
-    }
-
-    const config: ModuleConfig = {
-      id: dbModule.id,
-      name: dbModule.name,
-      desc: dbModule.description,
-      entity: primaryTable.table_name,
-      count: 0,
-      active: true,
-      primaryEntity: {
-        name: primaryTable.table_name,
-        desc: primaryTable.display_name || '',
-      },
-      entities,
-      mappings,
-    };
-
-    console.log(`[模块服务] 模块配置构建完成: ${id}`);
-    return config;
   }
 
   async addModule(moduleData: any): Promise<void> {
@@ -446,20 +306,12 @@ export class ModulesService {
     }
   }
 
-  async updateModuleEntity(moduleId: string, entityId: string, entityData: any): Promise<void> {
-    // 方案A下不需要更新实体关联（关系通过全局ER推断）
-  }
-
-  async deleteModuleEntity(moduleId: string, entityId: string): Promise<void> {
-    // entityId 在这里即为 table_meta_id
-    await this.knex('module_table_meta')
+  async deleteModuleEntity(moduleId: string, entityId: string): Promise<number> {
+    // entityId 在这里即为 table_meta_id；返回删除行数供调用方判定 404
+    return await this.knex('module_table_meta')
       .where('module_id', moduleId)
       .where('table_meta_id', entityId)
       .delete();
   }
 
-  // 废弃的接口方法（方案A：只读全量字段映射，不再需要自定义）
-  async addModuleField(moduleId: string, fieldData: any): Promise<void> {}
-  async updateModuleField(moduleId: string, logicalField: string, fieldData: any): Promise<void> {}
-  async deleteModuleField(moduleId: string, logicalField: string): Promise<void> {}
 }

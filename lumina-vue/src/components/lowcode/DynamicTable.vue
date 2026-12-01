@@ -74,7 +74,7 @@
                 {{ sub.tableNameLabel || sub.tableName }} (明细)
               </th>
               <th v-for="rel in metaData.relations" :key="rel.rightTable" class="px-6 py-4 font-semibold border-r border-outline-variant/10">
-                {{ rel.name }} (关联)
+                {{ rel.rightTableLabel || rel.name }} (关联)
               </th>
               <th class="px-6 py-4 text-center w-[150px] min-w-[150px] whitespace-nowrap">操作</th>
             </tr>
@@ -102,11 +102,15 @@
                 <span v-if="row[col.tableName]?.[col.fieldName] === '***'" class="px-2 py-0.5 bg-error/10 text-error text-xs rounded font-mono" title="列权限受限，数据已掩盖">
                   受限脱敏
                 </span>
-                <span v-else-if="col.fieldName === 'created_at' || col.fieldName === 'updated_at'" class="text-xs text-on-surface-variant font-mono">
+                <!-- 日期/金额按元数据 dataType 渲染，不再硬编码字段名 -->
+                <span v-else-if="col.dataType === 'DATETIME'" class="text-xs text-on-surface-variant font-mono">
                   {{ formatDate(row[col.tableName]?.[col.fieldName]) }}
                 </span>
-                <span v-else-if="typeof row[col.tableName]?.[col.fieldName] === 'number' && col.fieldName === 'amount'" class="font-semibold text-primary font-mono">
+                <span v-else-if="col.dataType === 'DECIMAL' && typeof row[col.tableName]?.[col.fieldName] === 'number'" class="font-semibold text-primary font-mono">
                   ￥{{ row[col.tableName]?.[col.fieldName].toFixed(2) }}
+                </span>
+                <span v-else-if="col.fieldName === 'status' && row[col.tableName]?.[col.fieldName]" class="px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-tight uppercase" :class="getStatusBadgeClass(row[col.tableName]?.[col.fieldName])">
+                  {{ row[col.tableName]?.[col.fieldName] }}
                 </span>
                 <span v-else class="text-on-surface">
                   {{ row[col.tableName]?.[col.fieldName] !== null && row[col.tableName]?.[col.fieldName] !== undefined ? row[col.tableName][col.fieldName] : '-' }}
@@ -286,6 +290,7 @@ import {
   Trash2, Edit, ChevronLeft, ChevronRight, Inbox, List
 } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
+import { setLoading } from '../../store/app';
 
 const props = defineProps({
   moduleId: {
@@ -385,7 +390,8 @@ const columns = computed(() => {
       key: `${metaData.value.mainTable.tableName}_${f.columnName}`,
       label: f.label || f.columnName,
       tableName: metaData.value.mainTable.tableName,
-      fieldName: f.columnName
+      fieldName: f.columnName,
+      dataType: f.dataType
     });
   });
 
@@ -396,7 +402,8 @@ const columns = computed(() => {
         key: `${t.tableName}_${f.columnName}`,
         label: f.label || f.columnName,
         tableName: t.tableName,
-        fieldName: f.columnName
+        fieldName: f.columnName,
+        dataType: f.dataType
       });
     });
   });
@@ -559,16 +566,15 @@ const formatDate = (dateStr) => {
 };
 
 const setLoadingState = (state) => {
-  // Simple loading handler if global store appState is accessible, else do nothing
-  try {
-    const { setLoading } = require('../../store/app');
-    setLoading(state);
-  } catch (e) {}
+  setLoading(state);
 };
 
 watch(() => props.moduleId, async () => {
+  // 切换模块时重置分页/排序/筛选，避免旧模块的排序字段泄漏到新查询
   await loadMetadata();
   pageState.page = 1;
+  sortState.field = '';
+  sortState.dir = 'DESC';
   loadData();
 });
 

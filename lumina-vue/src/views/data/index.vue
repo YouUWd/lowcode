@@ -4,7 +4,7 @@
     <div>
       <!-- List Mode -->
       <DynamicTable 
-        v-if="viewMode === 'list'"
+        v-if="viewMode === 'list' && selectedModuleId"
         :moduleId="selectedModuleId" 
         :modulesList="modulesList"
         :activeRole="appState.currentUserRole"
@@ -13,6 +13,11 @@
         @edit="handleEdit"
         @delete-success="handleDeleteSuccess"
       />
+
+      <!-- Module Loading / Empty State -->
+      <div v-else-if="!selectedModuleId" class="bg-surface rounded-2xl border border-outline-variant/30 p-16 text-center text-on-surface-variant text-sm">
+        {{ modulesList.length === 0 ? '正在加载模块列表，或暂无可用模块...' : '请选择模块' }}
+      </div>
 
       <!-- Form Mode (inline, no modal) -->
       <div v-else class="space-y-4">
@@ -43,7 +48,8 @@ import DynamicForm from '../../components/lowcode/DynamicForm.vue';
 import { modulesState, fetchModules } from '../../store/modules';
 import { appState } from '../../store/app';
 
-const selectedModuleId = ref('Order');
+// 默认模块不再写死：加载模块列表后自动选中第一个模块 (当前种子数据即 Order)
+const selectedModuleId = ref('');
 const viewMode = ref('list'); // 'list' | 'form'
 const editingRecordId = ref(null);
 
@@ -52,6 +58,10 @@ const modulesList = ref([]);
 const loadModules = async () => {
   await fetchModules();
   modulesList.value = modulesState.list || [];
+  const exists = modulesList.value.some(m => m.id === selectedModuleId.value);
+  if (!exists) {
+    selectedModuleId.value = modulesList.value[0]?.id || '';
+  }
 };
 
 const handleCreate = () => {

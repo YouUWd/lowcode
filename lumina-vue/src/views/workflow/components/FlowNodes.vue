@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Handle, Position } from '@vue-flow/core'
 import { Play, Flag, GitBranch, ShieldCheck } from 'lucide-vue-next'
+import { getRoleCode, getUserLabel } from '../../../config/identity'
 
 const props = defineProps({
   data: { type: Object, required: true },
@@ -40,19 +41,8 @@ const titleText = computed(() => {
   }
 })
 
-const roleCodeMap = {
-  order_operator: 'OPR',
-  order_manager: 'MGR',
-  finance_reviewer: 'FIN'
-};
-
-const userLabelMap = {
-  order_operator: '订单经办人',
-  order_manager_user: '订单主管',
-  finance_reviewer_user: '财务审核员'
-};
-
 // 动态映射副标题/角色名称 (全面支持多选审批与会签或签模式)
+// 角色短码与人员文案统一来自 config/identity.js
 const subtitleText = computed(() => {
   switch (props.data.kind) {
     case 'start': return '申请人发起';
@@ -63,19 +53,17 @@ const subtitleText = computed(() => {
       const modeText = props.data.approveMode === 'AND' ? '会签' : '或签';
       
       if (type === 'user' && props.data.users && props.data.users.length) {
-        const names = props.data.users.map(u => userLabelMap[u] || u).join('+');
+        const names = props.data.users.map(u => getUserLabel(u)).join('+');
         return `${names} (${modeText})`;
       }
       
       if (props.data.roles && props.data.roles.length) {
-        const codes = props.data.roles.map(r => roleCodeMap[r] || r.substring(0, 3).toUpperCase()).join('+');
+        const codes = props.data.roles.map(r => getRoleCode(r)).join('+');
         return `${codes} (${modeText})`;
       }
       
       // 兼容历史老数据单角色字段
-      const legacyCode = props.data.code || 'SYS_ROLE';
-      const codeUpper = roleCodeMap[legacyCode] || legacyCode.substring(0, 3).toUpperCase();
-      return codeUpper;
+      return getRoleCode(props.data.code || 'SYS_ROLE');
     }
   }
 })

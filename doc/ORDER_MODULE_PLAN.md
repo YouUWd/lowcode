@@ -1,0 +1,254 @@
+# Order 模块 SQL 初始化梳理与前端适配规划
+
+> 范围：`lumina-server/sql/init_config.sql`、`init_business.sql` 两份 SQLite 初始化脚本，
+> 以及 `lumina-vue` 中与 Order 模块相关的硬编码内容。
+> 本文先梳理现状与问题，再给出 Order 模块的整体设计规划，最后列出本次已落地的修正与后续路线。
+
+---
+
+## 1. SQL 初始化文件现状梳理
+
+### 1.1 双库职责
+
+| 库 | 初始化脚本 | 职责 | 初始化入口 |
+|---|---|---|---|
+| `config.db` | `sql/init_config.sql` | 模块/表/字段元数据、关系、角色与列权限、审批流引擎表 | `DatabaseService.initializeDatabase()`，以 `module_meta` 表是否存在判断 |
+| `business.db` | `sql/init_business.sql` | Order 演示业务数据 | 同上，以 `orders` 表是否存在判断 |
+
+两份脚本只在“库未初始化”时整体执行（`connection.exec`），因此种子 INSERT 无需幂等；
+但**存量库不会重放脚本**，结构演进必须配套运行时迁移（见 §4.1）。
+
+### 1.2 业务库（Order 演示模型）
+
+```mermaid
+erDiagram
+  orders ||--o{ order_items : "1:N (order_id)"
+  customer_profiles ||--o{ orders : "1:N (customer_id)"
+  orders ||--o{ order_tags : "1:N (order_id)"
+  tags ||--o{ order_tags : "1:N (tag_id)"
+```
+
+| 表 | 模块角色 | 说明 |
+|---|---|---|
+| `orders` | MAIN 主表 | `module_table_meta.sort_order=1` 的绑定即主表 |
+| `order_items` | SUB 从表 | 1:N，级联覆盖式保存 |
+| `customer_profiles` | JOIN 参考表 | N:1，列表/表单只读回显 |
+| `tags` | RELATION 右表 | N:M 多选绑定 |
+| `order_tags` | N:M 中间表 | 双 1:N 指向 orders/tags，保存时全删全插 |
+
+**外键策略**：业务表不声明物理 FK，关系唯一来源是 config 库 `relation`/`relation_field_meta`
+（字段参与记录 + `1`/`N` 基数），级联一致性由 `EngineService` 事务保证。这是低代码平台的刻意设计，
+本次予以保留并在脚本头部注释中显式说明。
+
+### 1.3 配置库（元数据 + 权限 + 审批）
+
+- 元数据链：`module_meta('Order') → module_table_meta(5 张表) → table_meta → field_meta(23 列)`；
+  关系链：`relation(4 条) → relation_field_meta(8 条单侧记录)`。
+- 权限：`role` + `field_permission` 位掩码（`1=UPDATE, 2=CREATE, 4=READ`）。
+- 审批：`sys_approval_chain_config / instance / task / log` 四表 + Order 两级审批链种子
+  （订单主管审批 `order_manager` → 财务审核 `finance_reviewer`）。
+
+### 1.4 梳理发现的问题
+
+| # | 问题 | 影响 |
+|---|---|---|
+| S1 | `role` 表只注册 `admin/editor/viewer`，审批链与前端使用的 `order_operator/order_manager/finance_reviewer` 未注册 | 角色名录与流程配置脱节，流程身份无法做数据鉴权 |
+| S2 | 流程角色没有任何 `field_permission` 记录 | 经办人/审批人发起申请时无法查阅订单数据（“无任何可读字段”） |
+| S3 | `field_meta` 缺少必填语义 | 前端只能硬编码 `order_no/name` 做必填校验 |
+| S4 | 种子数据不一致：订单 3 `amount=800`，明细合计 `150*2+50=350` | 演示数据自相矛盾 |
+| S5 | `orders.order_no`、`tags.name` 无唯一约束；`orders.customer_id/status` 无索引；`order_tags` 可重复插入同一 (order, tag) | 数据完整性与查询效率缺口 |
+| F1 | 前端 API 基地址写死 `http://localhost:3001/api` | 无法部署/代理预览 |
+| F2 | 数据中心默认模块写死 `'Order'` | 新模块无法自动成为入口 |
+| F3 | 动态表单 N:M 候选项加载写死 `tableName === 'tags' ? 'order' : tableName`，且 `'order'`（小写）模块不存在 | 标签候选项永远加载失败（404），多对多绑定不可用 |
+| F4 | 表单保存把整个 `formData` 原样提交：含系统列（`created_at=''`）、脱敏值 `'***'`、无写权限字段（如 editor 的 `amount`）、JOIN 表数据 | editor 编辑/新增明细必然被后端 400 拒绝；admin 会把 `created_at` 覆盖为空串 |
+| F5 | 子表行新增/修改权限位判断用“主表单是否编辑态”，与后端“行是否有 id”口径不一致 | 编辑态新加子行的 CREATE 位校验错位 |
+| F6 | 身份名录（角色/人员/映射/文案）在 `store/app.js`、`Header.vue`、`Designer.vue`、`Detail.vue`、`FlowNodes.vue` 重复硬编码 5 份 | 改一处漏四处，角色 code 与 SQL 种子易漂移 |
+| F7 | 工作流“发起新申请”写死 `moduleId:'Order'、targetRecordId:'1'、payload:{order_no:'20240101001'}` | 只能对固定记录发起固定载荷的申请 |
+| F8 | 列表金额/日期渲染写死 `amount/created_at/updated_at` 字段名；`DynamicTable` 用 `require()` 加载 store（Vite ESM 下静默失效） | 其他模块/字段无法复用；全局 loading 失效 |
+| F9 | 工作流列表假分页（写死 1/2/3 按钮）；`Detail.vue` 存在未使用的 `simulatorRoles`、`Designer.vue` 引用未导入的 `GraduationCap` | UI 误导与潜在运行时错误 |
+
+---
+
+## 2. Order 模块设计规划（目标态）
+
+### 2.1 分层原则
+
+1. **元数据是唯一事实来源**：表关系、字段标签、必填语义、列权限全部落在 config 库；
+   前端只消费 `/api/module/:id/meta` 等接口，不出现业务表名/字段名/模块 ID 的业务逻辑分支。
+2. **业务库保持“纯数据”**：约束（UNIQUE/索引）在 DDL 兜底，引用一致性由引擎事务维护。
+3. **角色统一注册**：数据角色与流程角色都进 `role` 表；流程角色默认全字段只读（4），
+   写入必须走审批生效链路，而非数据中心 CRUD。
+4. **防御式前端**：渲染按 `dataType`，必填按 `is_required`，可写性按位掩码，
+   提交载荷只携带“当前场景可写且非脱敏”的业务字段。
+
+### 2.2 元数据规划
+
+- `field_meta` 增加 `is_required INTEGER NOT NULL DEFAULT 0`：
+  对应物理表 `NOT NULL 且无默认值` 的业务列（`orders.order_no`、`order_items.product_name`、
+  `customer_profiles.name`、`tags.name`）；`id`/外键/时间戳等系统列保持 0。
+- `getModuleMeta` 字段 DTO 暴露 `required`，关系 DTO 暴露 `rightTableLabel`（取 `table_meta.display_name`），
+  前端列头/表单/关联分组直接展示中文语义。
+
+### 2.3 权限矩阵（种子即规划）
+
+| 角色 | orders | order_items | customer_profiles | tags | order_tags | 定位 |
+|---|---|---|---|---|---|---|
+| `admin` | 7 | 7 | 7 | 7 | 7 | 全量读写 |
+| `editor` | `order_no/customer_id/remark=7`，`amount=6`(读+增)，`status=5`(读+改)，系统列=4 | 业务列 7，系统列 4 | 4 只读 | `name=7` | 无（中间表由引擎维护） | 业务录入 |
+| `viewer` | 4（`remark` 无记录→脱敏） | 4 | 4 | 4 | 4 | 只读演示脱敏 |
+| `order_operator` / `order_manager` / `finance_reviewer` | 4 | 4 | 4 | 4 | 4 | 流程身份：可查阅上下文，不可直接写 |
+
+### 2.4 审批流规划
+
+- Order 演示链：`订单主管审批(order_manager) → 财务审核(finance_reviewer)`，`strict_reset` 回退策略。
+- 发起申请改为**元数据驱动**：选模块 → 按 `mainTable` 拉取目标记录（流程角色只读权限即可）→
+  选动作（UPDATE/DELETE/CUSTOM）→ 载荷携带记录快照（剔除 `***`）。
+- 审批通过后由 `workflow.process.approved.Order` 事件交还业务系统回写（现有机制保留）。
+
+### 2.5 API 契约（前端适配基线）
+
+| 端点 | 用途 | 本次变化 |
+|---|---|---|
+| `GET /api/module/:id/meta` | 模块结构 | 字段新增 `required`；关系新增 `rightTableLabel` |
+| `POST /api/module/:id/query` | 列表/详情（X-Role 鉴权，嵌套返回） | 不变 |
+| `POST /api/module/:id/save` | 级联保存 | 不变；前端载荷改为权限感知构建 |
+| `DELETE /api/module/:id/:id` | 级联删除 | 不变 |
+| `GET /api/module/:id/relation/:rightTable/options` | **新增**：N:M 右表候选项全集（按角色脱敏） | 替代前端写死 `'order'` 模块的错误查询 |
+| `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
+| `/api/workflow/*` | 审批流 | 不变 |
+
+---
+
+## 3. 本次已落地的修正
+
+### 3.1 SQL 初始化脚本
+
+- `init_business.sql`
+  - `orders.order_no`、`tags.name` 增加 UNIQUE；`order_tags` 增加 `UNIQUE(order_id, tag_id)`；
+    新增 `idx_orders_customer`、`idx_orders_status` 索引。（S5）
+  - 订单 3 金额修正为 350.00，与明细合计一致；注释标注各单合计。（S4）
+  - 头部补充 Order 模块五表角色与外键策略说明。
+- `init_config.sql`
+  - `field_meta` 新增 `is_required` 列并按 §2.2 种子。（S3）
+  - `role` 注册三个流程角色；为其授予全字段只读 4。（S1、S2）
+  - 头部补充配置库七层设计说明；`module_table_meta` 注释明确 sort_order=1 即主表。
+
+### 3.2 后端（最小配套）
+
+- `modules.service.ts`：字段 DTO 暴露 `required`；关系 DTO 暴露 `rightTableLabel`。
+- `engine.service.ts` / `engine.controller.ts`：新增 `getRelationOptions`
+  （`GET /module/:id/relation/:rightTable/options`，按角色列权限脱敏，上限 200 条）。
+- `database.service.ts`：新增两个幂等迁移，保证**存量库**与新建库行为一致：
+  - `ensureFieldRequiredColumn()`：补 `is_required` 列，并按业务库 `PRAGMA table_info`
+    （NOT NULL、无默认值、非主键、非 `*_id`）回填必填标记；
+  - `ensureWorkflowRoles()`：补注册流程角色并授予只读 4。
+
+### 3.3 前端（lumina-vue）
+
+| 文件 | 修正 |
+|---|---|
+| `api/client.js` | 基地址改为 `import.meta.env.VITE_API_BASE \|\| '/api'`（F1） |
+| `vite.config.js` | `host 0.0.0.0` + `allowedHosts` + `/api` 代理到后端（`VITE_PROXY_TARGET` 可覆盖）；新增 `.env.example` |
+| `api/dataEngine.js` | 新增 `getRelationOptions()` |
+| `config/identity.js` | **新增**：角色/人员名录、人员↔角色映射、文案/短码查找的唯一来源，code 与 SQL `role` 种子对齐（F6） |
+| `store/app.js` | 映射表改为从 identity 转发导出 |
+| `components/layout/Header.vue` | 四份名录改为引用 identity |
+| `views/workflow/Designer.vue` | 名录/默认审批对象常量化；补导入 `GraduationCap`（F6、F9） |
+| `views/workflow/Detail.vue` | 删除死代码 `simulatorRoles`；角色/人员文案改用 identity 查找（F6、F9） |
+| `views/workflow/components/FlowNodes.vue` | 短码/文案改用 identity 查找 |
+| `views/data/index.vue` | 默认模块改为模块列表首项，空态守护（F2） |
+| `components/lowcode/DynamicForm.vue` | 必填改 `field.required`；textarea 用通用长文本命名约定；候选项走新接口（F3）；保存载荷权限感知构建 + 必填校验 + 数值归一化（F4）；子行权限位按“行是否有 id”判定（F5）；只读角色禁止提交；分组标题用元数据中文标签 |
+| `components/lowcode/DynamicTable.vue` | 金额/日期按 `dataType` 渲染；状态徽标进入主列表；修复 `require()`→ESM import；切换模块重置排序；关联列头用 `rightTableLabel`（F8） |
+| `views/workflow/index.vue` | “发起新申请”改为元数据驱动对话框（模块/记录/动作/事由），移除假分页（F7、F9） |
+| `views/modules/Config.vue`、`components/AggregationSetup.vue` | HR 示例占位文案改为 Order 语境 |
+| `views/modules/Permissions.vue` | 删除未使用的硬编码角色列表 |
+
+### 3.4 保存载荷契约（修正后）
+
+```jsonc
+// POST /api/module/Order/save  { data: ... }（editor 编辑场景示例）
+{
+  "orders": { "id": 1, "order_no": "20240101001", "customer_id": 1, "remark": "首单客户" },
+  // amount(6=读+增) 编辑态无 UPDATE 位 → 不提交；status(5) 仅编辑态提交；
+  // created_at/updated_at 系统列一律不提交；'***' 脱敏值一律不提交
+  "order_items": [
+    { "id": 1, "product_name": "鼠标", "qty": 1, "price": 500 },
+    { "product_name": "新商品", "qty": 2, "price": 99 }   // 新行无 id → 按 CREATE 位校验
+  ],
+  "tags": [{ "id": 1 }, { "id": 4 }]                      // N:M 仅提交 id
+  // customer_profiles(JOIN) 数据不提交
+}
+```
+
+### 3.5 旧 HR / `sys_permission_config` 链路清理（已执行）
+
+旧引擎（MySQL/HR 语境）遗留的权限节点与动态查询链路已整体移除，运行时只保留
+`field_permission` 位掩码权限与 `module_meta` ER 元数据两条主线：
+
+**后端（lumina-server）**
+
+- `EngineService`：删除 `executeDynamicQuery` 及其配套（`sys_module_field` 映射读取、
+  HR 字典翻译 `EMP_STATUS`/`evalDictMap`、BFF 视图转换、`QueryOptions` 等接口），
+  仅保留 `executeQueryPayload / saveModuleRecord / deleteModuleRecord / getRelationOptions`。
+- `EngineController`：删除旧 `GET /api/query/:moduleId`（分页参数拼接旧引擎）。
+- `PermissionsService`：删除全部 `sys_permission_config` 权限节点方法
+  （`getModulePermissions/setModulePermissions/getDetailedPermissions/logDetailedPermissions`
+  及行级过滤/脱敏辅助），仅保留位掩码 CLS 方法与 `field_permission` 管理方法。
+- `PermissionsController`（`/api/permissions/module/*`）整个删除，`permissions.module.ts`
+  只注册 `FieldPermissionsController`（`/api/admin/permission/*`，Permissions.vue 在用）。
+- `ModulesService/Controller`：删除 `getModuleConfig`（entities/mappings 旧结构）、
+  `ModuleConfig/EntityRelation/Mapping` 旧类型与字段映射空操作接口
+  （`GET/POST/PUT/DELETE :id/fields*`、`GET :id/entities` 等）；保留模块注册 CRUD、
+  物理表绑定（含 `syncEntities`）与 `relations/infer`；新增轻量 `getModuleById` 供存在性校验。
+
+**前端（lumina-vue）**
+
+- 删除死文件：`store/permissions.js`、`components/AggregationSetup.vue`、
+  `components/PermissionMatrix.vue`（均无存活引用）。
+- `api/permissions.js`：仅保留 `getGlobalPermissions / updateGlobalPermissions`。
+- `api/modules.js`：删除 `getById / addField / deleteField` 旧映射方法。
+- `store/modules.js`：删除 `currentConfig` entities/mappings 缓存与相关 action，
+  仅保留模块列表 + `activeModule`；配置页结构设计统一走 `dataEngineApi.getModuleMeta`。
+- `store/index.js`：`updateView` 不再触发 `fetchConfig/fetchDetailedPermissions`，
+  只协调视图状态、当前模块与流程实例列表。
+
+**资料归档**
+
+- `doc/database/`（`hr_manage*.sql`、MySQL 版 `init.sql`、`sys_approval_chain*` 旧表）
+  整体移至 `doc/legacy/database/`，附 `doc/legacy/README.md` 说明存档性质与事实来源；
+  `database.service.ts` 初始化注释同步指向 `sql/init_*.sql`。
+
+---
+
+## 4. 验证（已执行）
+
+- 后端 `nest build` 通过；前端 `vite build` 通过；所有改动组件经 Vite dev server 转换无错误。
+- **全新初始化路径**（删除 `data/` 后启动）：
+  - `GET /module/Order/meta`：`order_no/product_name/name` 返回 `required:true`，关系带 `rightTableLabel: 标签表`。
+  - `GET /module/Order/relation/tags/options`：viewer / editor / order_manager 均返回 5 个标签。
+  - 三条种子订单 `amount` 与明细合计全部一致（1500.00 / 3200.50 / 350.00）。
+  - viewer 查询 `remark` 全部脱敏为 `***`；`order_operator` 可正常查询订单（只读）。
+  - 旧式全量载荷（含 `amount`/`created_at`）以 editor 提交 → 后端 400「字段 [amount] 不允许修改」，
+    证明前端载荷构建修正的必要性；修正后的权限感知载荷：editor 编辑订单 1（改明细 + 新增明细行 + 同步标签）
+    与新建订单均保存成功，`created_at` 保持不变。
+  - 工作流全链路：`order_operator` 发起（任选记录）→ `order_manager` PASS → `finance_reviewer` PASS →
+    实例 `macroStatus=99`，两节点均 PASSED；级联删除测试记录成功。
+- **存量库迁移路径**（模拟旧库：删除 `is_required` 列与三个流程角色后重启）：
+  - 启动日志出现「field_meta 已补充 is_required 列」，必填标记按业务库 schema 自动回填；
+  - 流程角色与其全字段只读权限自动补齐，`finance_reviewer` 查询恢复正常。
+
+> 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
+> 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。
+
+---
+
+## 5. 后续路线（本次未实施）
+
+| 阶段 | 事项 | 说明 |
+|---|---|---|
+| P2 | 流程设计器保存 API | `Designer.vue` 目前仅本地编排；需要 `sys_approval_chain_config` 的读写接口与校验（up/next 链、并行分支 JSON） |
+| P2 | 用户注册表 | 当前人员为前端模拟身份；建 `sys_user`（或接入认证）后 identity 名录可改为接口加载 |
+| P2 | N:M 中间表写入鉴权 | `saveModuleRecord` 的 junction 全删全插未做列权限校验，可按 `order_tags` 字段权限或模块级写权限收口 |
+| P3 | 数据源路由 | `datasource_meta` 已注册 SQLITE 数据源，但连接仍固定两份 SQLite；按数据源动态建连后可支持多模块多库 |
+| ~~P3~~ | ~~遗留清理~~ | ✅ 已完成，见 §3.5：旧链路代码全部移除，MySQL/HR 设计资料归档至 `doc/legacy/` |
+| P3 | 测试覆盖 | 为 engine 保存/查询/权限位与 workflow 流转补充 Jest 单测（当前仓库无测试） |

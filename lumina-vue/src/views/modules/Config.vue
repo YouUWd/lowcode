@@ -27,11 +27,11 @@
       <div class="p-6 grid grid-cols-2 gap-6">
         <div class="space-y-1.5">
           <label class="text-sm font-semibold text-on-surface-variant">模块名称 <span class="text-error">*</span></label>
-          <input v-model="newModule.name" type="text" class="w-full px-3 py-2 bg-surface border border-outline-variant/30 rounded-md text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow" placeholder="例如：员工档案管理" />
+          <input v-model="newModule.name" type="text" class="w-full px-3 py-2 bg-surface border border-outline-variant/30 rounded-md text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow" placeholder="例如：订单管理" />
         </div>
         <div class="space-y-1.5">
           <label class="text-sm font-semibold text-on-surface-variant">模块标识 (ID) <span class="text-error">*</span></label>
-          <input v-model="newModule.id" type="text" class="w-full px-3 py-2 bg-surface border border-outline-variant/30 rounded-md text-sm font-mono focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow" placeholder="例如：MOD-HR-EMP" />
+          <input v-model="newModule.id" type="text" class="w-full px-3 py-2 bg-surface border border-outline-variant/30 rounded-md text-sm font-mono focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow" placeholder="例如：Order" />
         </div>
       </div>
     </div>

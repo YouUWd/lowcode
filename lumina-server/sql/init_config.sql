@@ -1,6 +1,20 @@
 -- ============================================================
 --  创建低代码系统配置数据库 config.db 初始化脚本 (SQLite)
 -- ============================================================
+--  Order 模块配置库设计说明：
+--    1. module_meta         注册 'Order' 模块
+--    2. table_meta          注册 5 张物理表 (orders 为主表)
+--    3. module_table_meta   sort_order=1 的绑定即模块主表，其余为关联表
+--    4. field_meta          字段字典 (label 用于前端列头/表单, is_required 驱动必填校验)
+--    5. relation*           以字段参与记录 + 1/N 基数描述表关系：
+--                           orders 1:N order_items        (SUB)
+--                           orders N:1 customer_profiles  (JOIN)
+--                           orders 1:N order_tags N:1 tags (N:M)
+--    6. role/field_permission  位掩码列级权限 (1=UPDATE, 2=CREATE, 4=READ)
+--                           数据角色: admin / editor / viewer
+--                           流程角色: order_operator / order_manager / finance_reviewer
+--    7. sys_approval_*      审批流引擎表 + Order 演示审批链
+-- ============================================================
 
 -- ============================================================
 -- 元数据表结构
@@ -53,12 +67,15 @@ CREATE TABLE IF NOT EXISTS module_table_meta (
 );
 
 -- 全局字段定义
+-- is_required: 1 表示业务必填列 (对应物理表 NOT NULL 且无默认值的业务列)，
+--              由前端动态表单做必填校验；id/外键/时间戳等系统列保持 0。
 CREATE TABLE IF NOT EXISTS field_meta (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     table_meta_id INTEGER      NOT NULL,
     column_name   VARCHAR(64)  NOT NULL,
     label         VARCHAR(64),
     data_type     VARCHAR(32)  NOT NULL,
+    is_required   INTEGER      NOT NULL DEFAULT 0,
     created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(table_meta_id, column_name),
@@ -87,7 +104,7 @@ CREATE TABLE IF NOT EXISTS relation_field_meta (
 -- 权限管理表结构
 -- ============================================================
 
--- 系统角色表
+-- 系统角色表 (数据角色 + 审批流程角色统一注册)
 CREATE TABLE IF NOT EXISTS role (
     id   INTEGER      PRIMARY KEY AUTOINCREMENT,
     code VARCHAR(64)  UNIQUE NOT NULL,
@@ -123,7 +140,7 @@ INSERT INTO table_meta (id, datasource_id, table_name, display_name, primary_col
 (4, 1, 'tags',              '标签表',     'id'),
 (5, 1, 'order_tags',        '订单标签表', 'id');
 
--- 绑定模块表
+-- 绑定模块表 (sort_order=1 为主表)
 INSERT INTO module_table_meta (module_id, table_meta_id, sort_order) VALUES
 ('Order', 1, 1),
 ('Order', 2, 2),
@@ -132,43 +149,43 @@ INSERT INTO module_table_meta (module_id, table_meta_id, sort_order) VALUES
 ('Order', 5, 5);
 
 -- 导入字段元数据
--- orders
-INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type) VALUES
-(1, 1, 'id',         '编号',     'NUMBER'),
-(2, 1, 'order_no',   '订单号',   'STRING'),
-(3, 1, 'customer_id','客户ID',   'NUMBER'),
-(4, 1, 'amount',     '金额',     'DECIMAL'),
-(5, 1, 'status',     '状态',     'STRING'),
-(6, 1, 'remark',     '备注',     'STRING'),
-(7, 1, 'created_at', '创建时间', 'DATETIME'),
-(8, 1, 'updated_at', '更新时间', 'DATETIME');
+-- orders (order_no 业务必填)
+INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
+(1, 1, 'id',         '编号',     'NUMBER',   0),
+(2, 1, 'order_no',   '订单号',   'STRING',   1),
+(3, 1, 'customer_id','客户ID',   'NUMBER',   0),
+(4, 1, 'amount',     '金额',     'DECIMAL',  0),
+(5, 1, 'status',     '状态',     'STRING',   0),
+(6, 1, 'remark',     '备注',     'STRING',   0),
+(7, 1, 'created_at', '创建时间', 'DATETIME', 0),
+(8, 1, 'updated_at', '更新时间', 'DATETIME', 0);
 
--- order_items
-INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type) VALUES
-(9,  2, 'id',           '编号',     'NUMBER'),
-(10, 2, 'order_id',     '订单ID',   'NUMBER'),
-(11, 2, 'product_name', '商品名称', 'STRING'),
-(12, 2, 'qty',          '数量',     'NUMBER'),
-(13, 2, 'price',        '单价',     'DECIMAL'),
-(14, 2, 'created_at',   '创建时间', 'DATETIME');
+-- order_items (product_name 业务必填; order_id 由级联保存自动注入)
+INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
+(9,  2, 'id',           '编号',     'NUMBER',   0),
+(10, 2, 'order_id',     '订单ID',   'NUMBER',   0),
+(11, 2, 'product_name', '商品名称', 'STRING',   1),
+(12, 2, 'qty',          '数量',     'NUMBER',   0),
+(13, 2, 'price',        '单价',     'DECIMAL',  0),
+(14, 2, 'created_at',   '创建时间', 'DATETIME', 0);
 
--- customer_profiles
-INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type) VALUES
-(15, 3, 'id',            '档案ID',   'NUMBER'),
-(16, 3, 'name',          '客户姓名', 'STRING'),
-(17, 3, 'level',         '客户级别', 'STRING'),
-(18, 3, 'contact_phone', '联系电话', 'STRING');
+-- customer_profiles (name 业务必填)
+INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
+(15, 3, 'id',            '档案ID',   'NUMBER', 0),
+(16, 3, 'name',          '客户姓名', 'STRING', 1),
+(17, 3, 'level',         '客户级别', 'STRING', 0),
+(18, 3, 'contact_phone', '联系电话', 'STRING', 0);
 
--- tags
-INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type) VALUES
-(19, 4, 'id',   '标签ID',   'NUMBER'),
-(20, 4, 'name', '标签名称', 'STRING');
+-- tags (name 业务必填)
+INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
+(19, 4, 'id',   '标签ID',   'NUMBER', 0),
+(20, 4, 'name', '标签名称', 'STRING', 1);
 
--- order_tags
-INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type) VALUES
-(21, 5, 'id',       '主键ID',   'NUMBER'),
-(22, 5, 'order_id', '订单ID',   'NUMBER'),
-(23, 5, 'tag_id',   '标签ID',   'NUMBER');
+-- order_tags (纯中间表, 双外键均由级联保存维护)
+INSERT INTO field_meta (id, table_meta_id, column_name, label, data_type, is_required) VALUES
+(21, 5, 'id',       '主键ID',   'NUMBER', 0),
+(22, 5, 'order_id', '订单ID',   'NUMBER', 0),
+(23, 5, 'tag_id',   '标签ID',   'NUMBER', 0);
 
 -- 导入关系元数据
 INSERT INTO relation (id, name) VALUES
@@ -196,10 +213,17 @@ INSERT INTO relation_field_meta (relation_id, field_meta_id, cardinality) VALUES
 -- 权限初始化数据导入 (白名单)
 -- ============================================================
 
+-- 数据角色 (数据中心 CRUD 模拟身份)
 INSERT INTO role (code, name) VALUES
 ('admin',  '管理员'),
 ('editor', '编辑员'),
 ('viewer', '查看员');
+
+-- 审批流程角色 (与 sys_approval_chain_config.role_target 及前端流程身份对齐)
+INSERT INTO role (code, name) VALUES
+('order_operator',   '订单经办人'),
+('order_manager',    '订单主管'),
+('finance_reviewer', '财务审核员');
 
 -- 1. admin 角色配置所有字段 7 (rwu) 权限
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
@@ -232,6 +256,15 @@ SELECT id, 'editor', 4 FROM field_meta WHERE table_meta_id = 3;
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
 SELECT id, 'viewer', 4 FROM field_meta
 WHERE column_name != 'remark';
+
+-- 4. 审批流程角色配置权限 (全字段只读 4：经办人/审批人可查阅订单上下文，
+--    但不通过数据中心直接写业务数据，写入统一走审批生效链路)
+INSERT INTO field_permission (field_meta_id, role_code, perm_value)
+SELECT id, 'order_operator', 4 FROM field_meta;
+INSERT INTO field_permission (field_meta_id, role_code, perm_value)
+SELECT id, 'order_manager', 4 FROM field_meta;
+INSERT INTO field_permission (field_meta_id, role_code, perm_value)
+SELECT id, 'finance_reviewer', 4 FROM field_meta;
 
 
 -- ============================================================
@@ -302,7 +335,7 @@ CREATE TABLE IF NOT EXISTS sys_approval_log (
 CREATE INDEX IF NOT EXISTS idx_sys_approval_log_business ON sys_approval_log(business_no);
 
 -- ============================================================
--- 审批流 DEMO 种子数据
+-- 审批流 DEMO 种子数据 (Order 模块两级审批链)
 -- ============================================================
 INSERT INTO sys_approval_chain_config 
 (id, module_id, up_id, next_id, node_name, node_type, role_target, parallel_branches, re_approval_strategy)

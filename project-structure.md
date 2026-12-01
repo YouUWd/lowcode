@@ -68,7 +68,7 @@
 - Vite 文档入口：`lumina-vue/index.html`；JS 入口 `src/main.js` 注册 Element Plus、图标和 Router。
 - Router 使用 HTML5 history，`/` 重定向到 `/data`。
 - 页面路由：`/data`、`/modules`、`/modules/:id/config`、`/permissions`、`/workflow/list`、`/workflow/designer`、`/workflow/detail`、`/diagram`。
-- API 客户端将所有请求发往固定地址 `http://localhost:3001/api`，超时 10 秒。
+- API 客户端默认请求同源相对路径 `/api`（可用 `VITE_API_BASE` 覆盖），超时 10 秒；开发环境由 Vite `server.proxy` 将 `/api` 转发到后端（默认 `http://127.0.0.1:3001`，可用 `VITE_PROXY_TARGET` 覆盖）。
 
 ## 功能域
 
@@ -81,15 +81,16 @@
 
 ## 后续开发时的事实边界
 
-- 配置库 SQL 当前定义 `module_meta`、`datasource_meta`、`table_meta`、`module_table_meta`、`field_meta`、`relation`、`relation_field_meta`、`role`、`field_permission` 和 4 张审批表；源码某些服务却查询 `sys_permission_config` 等表。新增功能前应先确认 SQL、运行时数据库与服务使用的 schema 是否一致。
-- 数据库模块注释描述的 HR 表与实际 `init_business.sql` 中的订单 demo 表不一致；应以当前 SQL 和运行时库为准。
+- 配置库 SQL 当前定义 `module_meta`、`datasource_meta`、`table_meta`、`module_table_meta`、`field_meta`、`relation`、`relation_field_meta`、`role`、`field_permission` 和 4 张审批表；旧 `sys_permission_config` 权限节点链路已移除（见 `doc/ORDER_MODULE_PLAN.md` §3.5），运行时权限统一走 `field_permission` 位掩码。新增功能前仍应先确认 SQL、运行时数据库与服务使用的 schema 一致。
+- 业务库以 `init_business.sql` 中的订单 demo 表（orders/order_items/customer_profiles/tags/order_tags）为准；旧 HR 语境的 MySQL 设计资料已归档至 `doc/legacy/database/`。
 - 当前源码没有显式 Nest e2e/unit 测试目录或 `*.spec.ts` 文件；package scripts 声明 Jest，但不能据此认为已有测试覆盖。
-- `lumina-vue/src/api/client.js` 的 API 地址写死为 localhost；它是当前本地开发契约，不是可部署环境配置。
+- `lumina-vue/src/api/client.js` 已改为同源 `/api` + 环境变量覆盖；`lumina-vue/src/config/identity.js` 是模拟角色/人员名录的唯一来源，角色 code 与 SQL `role` 种子对齐。
 
 ## 相关文档
 
 - `doc/ARCHITECTURE_AND_DESIGN.md`：系统设计和数据流设计。
 - `doc/PRD.md`：产品能力目标与业务要求。
 - `doc/api.md`：API 文档。
-- `doc/database/`：数据库 SQL 设计。
+- `doc/legacy/database/`：旧 MySQL/HR 数据库设计存档（不参与运行时，见 `doc/legacy/README.md`）。
 - `doc/FRONTEND_ADAPTATION_PLAN.md`：前端适配计划。
+- `doc/ORDER_MODULE_PLAN.md`：Order 模块 SQL 初始化梳理、设计规划与前端硬编码修正清单。

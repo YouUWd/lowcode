@@ -356,8 +356,8 @@ lumina-server/
 │   │   └── engine.service.ts
 │   ├── modules/               # 业务模块配置
 │   │   └── modules.service.ts
-│   ├── permissions/           # 权限管理模块
-│   │   ├── permissions.controller.ts
+│   ├── permissions/           # 权限管理模块（位掩码列级权限）
+│   │   ├── field-permissions.controller.ts
 │   │   ├── permissions.module.ts
 │   │   └── permissions.service.ts
 │   ├── app.module.ts          # 应用主模块
@@ -390,7 +390,7 @@ lumina-server/
 
 ### 权限配置表
 
-> 注意：初始化 SQL 定义的是 `field_permission` 表，而部分权限服务实现访问 `sys_permission_config`。当前源码与建库脚本存在 schema 不一致，新增权限功能前应先核验实际数据库结构。
+> 权限统一由 `field_permission` 表按 (field_meta_id, role_code) 记录位掩码：1=UPDATE、2=CREATE、4=READ；`admin` 默认全权限。旧 `sys_permission_config` 权限节点链路已移除（见 `doc/ORDER_MODULE_PLAN.md` §3.5）。
 
 ---
 
@@ -636,7 +636,7 @@ npm install @nestjs/passport @nestjs/jwt passport passport-jwt
 
 ### Q: 权限配置丢失怎么办?
 
-A: 初始化 SQL 定义了 `field_permission` 权限表，但部分权限服务代码使用 `sys_permission_config` 表名。使用前请核对运行时 schema 与服务代码的一致性。当前 SQLite 数据库为文件存储，正常重启不会自动清空。
+A: 权限存储在配置库 `field_permission` 表（位掩码：1=UPDATE、2=CREATE、4=READ）。SQLite 数据库为文件存储，正常重启不会自动清空；误删后可删除 `data/` 目录重启以按 `sql/init_config.sql` 重新播种，或设置 `DB_REBUILD_ON_START=true`（会清空两份库文件，谨慎使用）。
 
 ### Q: 如何优化查询性能?
 

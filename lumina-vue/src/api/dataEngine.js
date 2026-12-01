@@ -41,6 +41,19 @@ export const dataEngineApi = {
    */
   delete(moduleId, id) {
     return client.delete(`/module/${moduleId}/${id}`);
+  },
+
+  /**
+   * 5. 查询 N:M 关系右表候选项全集 (动态表单多选绑定)
+   * GET /api/module/:moduleId/relation/:rightTable/options
+   * @param {string} moduleId 模块ID
+   * @param {string} rightTable 关系右表名 (来自模块元数据 relations[].rightTable)
+   * @param {string} roleCode 传入的 X-Role 头部用于 CLS 鉴权/脱敏
+   */
+  getRelationOptions(moduleId, rightTable, roleCode) {
+    return client.get(`/module/${moduleId}/relation/${rightTable}/options`, {
+      headers: { 'X-Role': roleCode }
+    });
   }
 };
 

@@ -141,16 +141,6 @@ const loading = ref(false);
 const tables = ref([]);
 const selectedTableId = ref(null);
 
-const roles = [
-  { code: 'admin', name: '管理员 (Admin)' },
-  { code: 'editor', name: '编辑员 (Editor)' },
-  { code: 'viewer', name: '查看员 (Viewer)' }
-];
-
-const activeRoleName = computed(() => {
-  return roles.find(r => r.code === appState.currentUserRole)?.name || appState.currentUserRole;
-});
-
 const currentTable = computed(() => {
   return tables.value.find(t => t.tableMetaId === selectedTableId.value) || tables.value[0] || null;
 });

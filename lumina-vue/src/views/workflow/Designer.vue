@@ -508,25 +508,23 @@ import {
   PlusCircle, 
   Plus, 
   Flag, 
-  BriefcaseBusiness,
-  ClipboardCheck,
-  Wallet,
+  GraduationCap,
   ChevronDown 
 } from 'lucide-vue-next';
+import {
+  DESIGNER_ROLES,
+  DESIGNER_USERS,
+  DEFAULT_APPROVER_ROLE,
+  DEFAULT_APPROVER_USER,
+  DEFAULT_BRANCH_ROLE,
+  DEFAULT_BRANCH_USER,
+} from '../../config/identity';
 
-// 1. 统一指派与模拟角色名录配置
-const rolesConfig = [
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: BriefcaseBusiness },
-  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: ClipboardCheck },
-  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet }
-];
+// 1. 统一指派与模拟角色名录配置 (来自 config/identity.js, 与 SQL role 种子对齐)
+const rolesConfig = DESIGNER_ROLES;
 
 // 2. 统一 Mock 用户人员名录配置
-const mockUsers = [
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: User, avatarText: '经' },
-  { val: 'order_manager_user', label: '订单主管', code: 'MGR', icon: User, avatarText: '主' },
-  { val: 'finance_reviewer_user', label: '财务审核员', code: 'FIN', icon: User, avatarText: '财' }
-];
+const mockUsers = DESIGNER_USERS;
 
 // 3. 响应式序列节点定义
 const nodes = ref([
@@ -535,8 +533,8 @@ const nodes = ref([
     name: '订单主管审批', 
     type: 'user_task', 
     approverType: 'role', 
-    roles: ['order_manager'], 
-    users: ['order_manager_user'],
+    roles: [DEFAULT_APPROVER_ROLE], 
+    users: [DEFAULT_APPROVER_USER],
     approveMode: 'OR'
   },
   { 
@@ -544,8 +542,8 @@ const nodes = ref([
     name: '财务审核', 
     type: 'user_task',
     approverType: 'role',
-    roles: ['finance_reviewer'],
-    users: ['finance_reviewer_user'],
+    roles: [DEFAULT_BRANCH_ROLE],
+    users: [DEFAULT_BRANCH_USER],
     approveMode: 'OR'
   }
 ]);
@@ -600,10 +598,10 @@ const getFilteredUsers = () => {
 
 const ensureNodeDefaults = (node) => {
   if (!node.roles || node.roles.length === 0) {
-    node.roles = ['order_manager'];
+    node.roles = [DEFAULT_APPROVER_ROLE];
   }
   if (!node.users || node.users.length === 0) {
-    node.users = ['order_manager_user'];
+    node.users = [DEFAULT_APPROVER_USER];
   }
   if (!node.approveMode) {
     node.approveMode = 'OR';
@@ -659,10 +657,10 @@ const removeUser = (node, userVal) => {
 // 6. 并联分支数据一致性初始化及 Toggle 处理器
 const ensureBranchDefaults = (branch) => {
   if (!branch.roles || branch.roles.length === 0) {
-    branch.roles = branch.role_target ? [branch.role_target] : ['finance_reviewer'];
+    branch.roles = branch.role_target ? [branch.role_target] : [DEFAULT_BRANCH_ROLE];
   }
   if (!branch.users || branch.users.length === 0) {
-    branch.users = ['finance_reviewer_user'];
+    branch.users = [DEFAULT_BRANCH_USER];
   }
   if (!branch.approverType) {
     branch.approverType = 'role';
@@ -724,8 +722,8 @@ const addNodeAt = (idx) => {
     name: '新审批步骤',
     type: 'user_task',
     approverType: 'role',
-    roles: ['order_manager'],
-    users: ['order_manager_user'],
+    roles: [DEFAULT_APPROVER_ROLE],
+    users: [DEFAULT_APPROVER_USER],
     approveMode: 'OR'
   });
 };
@@ -740,10 +738,10 @@ const addBranch = (nodeIdx) => {
   node.branches.push({ 
     branch_id: `b${Date.now()}`, 
     name: '协作子任务', 
-    role_target: 'finance_reviewer',
+    role_target: DEFAULT_BRANCH_ROLE,
     approverType: 'role',
-    roles: ['finance_reviewer'],
-    users: ['finance_reviewer_user'],
+    roles: [DEFAULT_BRANCH_ROLE],
+    users: [DEFAULT_BRANCH_USER],
     approveMode: 'OR'
   });
 };
@@ -761,9 +759,9 @@ const resetNodes = () => {
       name: '环节一：申请人自评', 
       type: 'user_task', 
       approverType: 'role', 
-      roles: ['order_manager'], 
-      users: ['order_manager_user'],
-      approveMode: 'OR'
+      roles: [DEFAULT_APPROVER_ROLE], 
+      users: [DEFAULT_APPROVER_USER], 
+      approveMode: 'OR' 
     }];
   }
 };
