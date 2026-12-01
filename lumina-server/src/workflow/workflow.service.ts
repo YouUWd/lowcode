@@ -67,6 +67,11 @@ export class WorkflowService {
         throw new NotFoundException(`模块 ${data.moduleId} 未找到起点审批配置`);
       }
 
+      // 发起人须已在用户注册表登记 (人员 code 或角色 code)
+      if (!(await this.identityService.isRegistered(data.submitterId, trx))) {
+        throw new BadRequestException(`发起人 ${data.submitterId} 未在用户注册表中登记`);
+      }
+
       const businessNo = this.generateBusinessNo(data.moduleId);
 
       // 2. 插入统一流程实例 (载荷)
@@ -319,9 +324,9 @@ export class WorkflowService {
 
   /** 任务鉴权：操作者须匹配任务指派对象；管理员放行。人员↔角色映射由用户注册表 (sys_user) 加载。 */
   private async isTaskAuthorized(task: any, operatorId: string, trx: Knex.Transaction): Promise<boolean> {
-    if (operatorId === 'admin' || operatorId === 'admin_sys') return true;
     if (!task.assignee) return true; // 兼容无指派的历史任务
     const { role, user } = await this.identityService.normalizeOperator(operatorId, trx);
+    if (role === 'admin') return true; // 管理员角色放行 (含 admin_sys 及任何归属 admin 的人员)
     return task.assignee_type === 'user' ? task.assignee === user : task.assignee === role;
   }
 
@@ -391,6 +396,27 @@ export class WorkflowService {
 
     const trx = await this.configDb.transaction();
     try {
+      // 审批人 code 须存在于注册表 (role / sys_user)，避免生成无人可处理的任务
+      const roleCodes = new Set<string>();
+      const userCodes = new Set<string>();
+      const collect = (g: any) => {
+        (g.roles || []).forEach((c: string) => roleCodes.add(c));
+        (g.users || []).forEach((c: string) => userCodes.add(c));
+      };
+      nodes.forEach((n: any) => { collect(n); (n.branches || []).forEach(collect); });
+      if (roleCodes.size > 0) {
+        const found = await trx('role').whereIn('code', [...roleCodes]).select('code');
+        const foundSet = new Set(found.map((r: any) => r.code));
+        const missing = [...roleCodes].filter(c => !foundSet.has(c));
+        if (missing.length > 0) throw new BadRequestException(`审批角色未在注册表登记: ${missing.join(', ')}`);
+      }
+      if (userCodes.size > 0) {
+        const found = await trx('sys_user').whereIn('code', [...userCodes]).select('code');
+        const foundSet = new Set(found.map((u: any) => u.code));
+        const missing = [...userCodes].filter(c => !foundSet.has(c));
+        if (missing.length > 0) throw new BadRequestException(`审批人员未在注册表登记: ${missing.join(', ')}`);
+      }
+
       await trx('sys_approval_chain_config').where({ module_id: moduleId }).delete();
 
       let prevId = 0;

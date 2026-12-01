@@ -113,7 +113,7 @@
               <div class="flex items-center gap-2.5">
                 <div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-black text-white" 
                      :class="user.val === 'admin_sys' ? 'bg-rose-500' : 'bg-primary/80'">
-                  {{ user.label.substring(0, 1) }}
+                  {{ user.avatarText || user.label.substring(0, 1) }}
                 </div>
                 <div>
                   <div class="font-bold leading-tight">{{ user.label }}</div>

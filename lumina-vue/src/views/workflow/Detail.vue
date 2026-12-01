@@ -531,7 +531,7 @@ const getTargetRoleLabel = (task) => {
 
 const hasPermission = (task) => {
   if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
-  if (appState.simulationMode === 'user' && appState.currentWorkflowUser === 'admin_sys') return true;
+  if (appState.simulationMode === 'user' && workflowUserToRoleMap[appState.currentWorkflowUser] === 'admin') return true;
 
   // 优先按任务指派对象精确匹配 (引擎按审批人配置逐角色/逐人员生成任务)
   if (task.assigneeType === 'role') return currentUserRole.value === task.assignee;

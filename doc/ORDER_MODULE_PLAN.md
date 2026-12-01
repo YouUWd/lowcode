@@ -115,7 +115,8 @@ erDiagram
 | `DELETE /api/module/:id/:id` | 级联删除 | 不变 |
 | `GET /api/module/:id/relation/:rightTable/options` | **新增**：N:M 右表候选项全集（按角色脱敏） | 返回真实数据行；前端按元数据 `displayField` 读取显示列，不硬编码列名 |
 | `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
-| `/api/workflow/*` | 审批流 | 不变 |
+| `/api/workflow/*` | 审批流 | P0 落地：`config` GET/PUT、panorama DTO、任务鉴权；P2：发起人/审批人注册表校验（见 §3.6 / §3.8） |
+| `GET /api/identity/users` / `roles` / `directory` | **P2 新增**：用户注册表名录 | 原始结构返回（无包装）；前端初始化加载，展示元数据按 code 叠加（见 §3.8） |
 
 ---
 
@@ -315,6 +316,20 @@ erDiagram
   `/api/identity/directory`，原地更新导出数组与 4 张映射表，Header/设计器/流程节点透明刷新；
   图标/配色/角色短码/分组等**展示元数据保留前端**按 code 叠加；接口失败回退内置种子，首屏不空白。
 
+**整体 review 收口（查漏补缺）**
+- **发起人校验**：`startProcess` 校验 `submitterId` 已在注册表登记（人员 code 或角色 code），
+  未登记 → 400「发起人 … 未在用户注册表中登记」。
+- **审批人校验**：`saveConfig` 校验节点/并行分支引用的角色与人员 code 均存在于 `role` / `sys_user`，
+  未登记 → 400，避免生成无人可处理的任务（校验在事务内、删旧配置之前）。
+- **管理员放行按角色归属**：`isTaskAuthorized` 先 `normalizeOperator` 再判 `role === 'admin'`，
+  不再硬编码 `admin`/`admin_sys` 两个 code——新增任何归属 admin 角色的人员自动获得放行；
+  前端 `Detail.hasPermission` 同步改为按 `workflowUserToRoleMap` 判定。
+- **存量库角色名同步**：`ensureUserRegistry` 启动时把 6 个种子角色的显示名同步到最新
+  （旧库 管理员/编辑员/查看员 → 系统管理员/订单编辑员/订单查看员），保证接口名录跨迁移一致。
+- **前端细节**：文案查找（`getRoleLabel/getUserLabel/getRoleCode`）改用全量名录而非分组子集，
+  自定义角色/人员也能正确显示；Header 头像优先 `avatarText`；设计器默认模板节点名通用化
+  （审批节点 1/2，不再绑定 Order 业务文案）。
+
 ---
 
 ## 4. 验证（已执行）
@@ -347,14 +362,18 @@ erDiagram
   - viewer、order_manager（只读）修改/清空关联均 400，且事务回滚后中间表不变；
   - editor 关联无效 id 999 → 400（引用完整性），回滚后不变；admin 不受限。
   - 既有 E2E `/tmp/verify.mjs` 仍 10/10（editor 级联保存/新建带标签正常）。
-- **用户注册表 P2 专项**（`/tmp/verify-p2.mjs`，21 项全过）：
+- **用户注册表 P2 专项**（`/tmp/verify-p2.mjs`，27 项全过）：
   - 名录接口：6 用户 / 6 角色、字段完整、`is_system` 标记、用户 `roleCode` 与角色表外键一致、
     映射与种子一致；角色名称更新生效。
   - 工作流鉴权走真实库：人员 code 经 `sys_user` 映射处理成功；角色 code 归一化为首个人员；
     无关人员 / 未注册身份处理或驳回均 403（文案一致）；管理员（`admin`/`admin_sys`）放行；
     通过链路 99、驳回链路 −99。
-  - **存量库迁移**：删除 `sys_user` 表模拟旧库后重启 → 自动建表补种子（6 人），
-    既有审批实例全部保留；全流程后名录仍 6/6（幂等，无重复种子）。
+  - **注册表收口校验**：未登记发起人 → 400；配置含未登记角色/人员（含并行分支）→ 400；
+    已登记审批人配置保存成功。临时注册额外 admin 角色人员 → 按角色归属自动放行处理任务，
+    名录接口实时反映新增人员（验证后清理）。
+  - **存量库迁移**：删除 `sys_user` 表 + 角色名退回旧称（管理员/编辑员/查看员）模拟旧库后重启 →
+    自动建表补种子（6 人）、角色名同步为最新，既有审批实例全部保留；
+    全流程后名录仍 6/6（幂等，无重复种子）。
   - 回归：E2E 10/10、P0 24/24、P1 14/14 全过（桥接常量删除后行为不变）。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。

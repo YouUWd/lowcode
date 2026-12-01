@@ -331,6 +331,20 @@ export class DatabaseService {
    * 用户名录的事实来源，替代前端模拟身份与后端工作流临时桥接。
    */
   private async ensureUserRegistry(): Promise<void> {
+    // 同步种子角色显示名 (存量库可能仍是旧名 管理员/编辑员/查看员)，保证接口名录一致
+    const roleNames = [
+      { code: 'admin', name: '系统管理员' },
+      { code: 'editor', name: '订单编辑员' },
+      { code: 'viewer', name: '订单查看员' },
+      { code: 'order_operator', name: '订单经办人' },
+      { code: 'order_manager', name: '订单主管' },
+      { code: 'finance_reviewer', name: '财务审核员' },
+    ];
+    for (const r of roleNames) {
+      const updated = await this.configDb('role').where('code', r.code).whereNot('name', r.name).update({ name: r.name });
+      if (updated > 0) console.log(`[数据库服务] ✓ 已同步角色名称: ${r.code} → ${r.name}`);
+    }
+
     const hasTable = await this.configDb.schema.hasTable('sys_user');
     if (!hasTable) {
       await this.configDb.schema.createTable('sys_user', (table) => {

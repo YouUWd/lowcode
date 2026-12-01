@@ -50,6 +50,10 @@ export const WORKFLOW_USERS = reactive([]);
 export const DESIGNER_ROLES = reactive([]);
 export const DESIGNER_USERS = reactive([]);
 
+// 全量名录 (含未分组角色/人员)，供文案查找使用
+const ALL_ROLES = reactive([]);
+const ALL_USERS = reactive([]);
+
 export const userToRoleMap = reactive({});
 export const roleToUserMap = reactive({});
 export const workflowUserToRoleMap = reactive({});
@@ -115,6 +119,8 @@ const buildMaps = (users) => {
 const rebuild = (dir) => {
   const roles = (dir.roles || []).map(buildRole);
   const users = (dir.users || []).map(buildUser);
+  replaceArray(ALL_ROLES, roles);
+  replaceArray(ALL_USERS, users);
 
   const appRoles = roles.filter(r => APP_ROLE_CODES.includes(r.val));
   const wfRoles = roles.filter(r => WORKFLOW_ROLE_CODES.includes(r.val));
@@ -153,15 +159,12 @@ rebuild(FALLBACK_DIRECTORY);
 
 // ---------- 展示文案查找 (角色名 / 人员名 / 角色短码) ----------
 export const getRoleLabel = (code) => {
-  const all = [...WORKFLOW_ROLES, ...APP_ROLES];
-  return all.find(r => r.val === code)?.label || code || '未知';
+  return ALL_ROLES.find(r => r.val === code)?.label || code || '未知';
 };
 export const getUserLabel = (code) => {
-  const all = [...WORKFLOW_USERS, ...APP_USERS];
-  return all.find(u => u.val === code)?.label || code || '未知';
+  return ALL_USERS.find(u => u.val === code)?.label || code || '未知';
 };
 export const getRoleCode = (code) => {
-  const all = [...WORKFLOW_ROLES, ...APP_ROLES];
-  const r = all.find(x => x.val === code);
+  const r = ALL_ROLES.find(x => x.val === code);
   return r?.code || (code ? String(code).substring(0, 3).toUpperCase() : 'SYS');
 };

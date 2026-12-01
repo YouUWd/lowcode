@@ -543,7 +543,7 @@ const mockUsers = DESIGNER_USERS;
 const nodes = ref([
   { 
     tempId: 1, 
-    name: '订单主管审批', 
+    name: '审批节点 1', 
     type: 'user_task', 
     approverType: 'role', 
     roles: [DEFAULT_APPROVER_ROLE], 
@@ -552,7 +552,7 @@ const nodes = ref([
   },
   { 
     tempId: 2, 
-    name: '财务审核', 
+    name: '审批节点 2', 
     type: 'user_task',
     approverType: 'role',
     roles: [DEFAULT_BRANCH_ROLE],

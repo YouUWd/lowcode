@@ -52,6 +52,15 @@ export class IdentityService {
     return map;
   }
 
+  /** 操作者是否已在注册表登记 (人员 code 或角色 code)。可传入事务复用连接。 */
+  async isRegistered(operatorId: string, trx?: Knex.Transaction): Promise<boolean> {
+    const db = trx || this.knex;
+    const user = await db('sys_user').where('code', operatorId).first();
+    if (user) return true;
+    const role = await db('role').where('code', operatorId).first();
+    return !!role;
+  }
+
   /**
    * 将操作者标识 (可能是人员 code 或角色 code) 归一化为 {role, user}。
    * 供工作流任务鉴权使用，取代临时桥接常量。
