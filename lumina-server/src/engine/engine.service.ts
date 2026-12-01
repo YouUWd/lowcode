@@ -19,23 +19,23 @@ export class EngineService {
     return cols.includes('logical_id') && cols.includes('version');
   }
 
-  /** 版本化主表：按逻辑 id 解析物理版本行 (指定 version 或当前生效版本 status<>-100 的最新 version) */
+  /** 版本化主表：按逻辑 id 解析物理版本行 (指定 version 或当前生效版本 status<>-99 的最新 version) */
   private async resolveVersionRow(meta: any, logicalId: any, version?: number | null): Promise<any> {
     const t = meta.mainTable.tableName;
     let q = this.knex(t).where('logical_id', logicalId);
     if (version !== undefined && version !== null) {
       q = q.where('version', version);
     } else {
-      q = q.where('status', '<>', -100).orderBy('version', 'desc');
+      q = q.where('status', '<>', -99).orderBy('version', 'desc');
     }
     return q.first();
   }
 
-  /** 列表查询注入「当前生效版本」谓词 (status<>-100 且 version 为该单据最大) */
+  /** 列表查询注入「当前生效版本」谓词 (status<>-99 且 version 为该单据最大) */
   private applyCurrentVersionFilter(query: any, tableName: string) {
-    query.where(`${tableName}.status`, '<>', -100)
+    query.where(`${tableName}.status`, '<>', -99)
       .whereRaw(
-        `${tableName}.version = (SELECT MAX(o2.version) FROM ${tableName} o2 WHERE o2.logical_id = ${tableName}.logical_id AND o2.status <> -100)`
+        `${tableName}.version = (SELECT MAX(o2.version) FROM ${tableName} o2 WHERE o2.logical_id = ${tableName}.logical_id AND o2.status <> -99)`
       );
   }
 
@@ -488,8 +488,8 @@ export class EngineService {
       if (versioned && mainFieldsToSave.order_no !== undefined) {
         const t = meta.mainTable.tableName;
         let conflictQ = trx(t).where('order_no', mainFieldsToSave.order_no)
-          .where('status', '<>', -100)
-          .whereRaw(`version = (SELECT MAX(o2.version) FROM ${t} o2 WHERE o2.logical_id = ${t}.logical_id AND o2.status <> -100)`);
+          .where('status', '<>', -99)
+          .whereRaw(`version = (SELECT MAX(o2.version) FROM ${t} o2 WHERE o2.logical_id = ${t}.logical_id AND o2.status <> -99)`);
         if (isUpdate) conflictQ = conflictQ.where('logical_id', '<>', logicalId);
         const conflict = await conflictQ.first();
         if (conflict) {

@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
 -- 订单主表 (MAIN, 版本化)
 --   logical_id : 单据逻辑 id (跨版本不变, 首版 = id)
 --   version    : 版本号 (从 1 递增)
---   status     : 单据生命周期 0 草稿 / (0,100) 审批步骤 / 100 审批完结 / -100 取消
---                100 与 -100 冻结禁改; 当前版本 = 同 logical_id 下 status<>-100 的最新 version
+--   status     : 单据生命周期 0 草稿 / (0,99) 审批步骤 / 99 审批完结 / -99 取消
+--                99 与 -99 即「归档」冻结禁改; 当前版本 = 同 logical_id 下 status<>-99 的最新 version
 --   子表 order_items / 中间表 order_tags 的 order_id 指向「版本专属物理 id」, 天然按版本分区
 CREATE TABLE IF NOT EXISTS orders (
     id          INTEGER       PRIMARY KEY AUTOINCREMENT,
@@ -45,10 +45,34 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 -- 单据内版本号唯一 (同时保证「当前版本行」唯一)
 CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_logical_version ON orders(logical_id, version);
--- 同一单据至多一个「审批在途」版本 (0 < status < 100)
-CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 100;
+-- 同一单据至多一个「审批在途」版本 (0 < status < 99)
+CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 99;
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+
+-- 单据变更记录 (业务库自包含)：合并原 sys_change_patch + sys_document_version。
+-- 每条对应一个版本行的变更明细 (baseline + field-level patch) 与出处 (审批流/操作人/来源)。
+-- 发起变更时写入 PENDING；终审通过 APPLIED；驳回 REJECTED；还原 RESTORE 直接 APPLIED。
+-- 版本数据本体在 orders 版本行，本表仅记录「变更明细 + 版本元数据」。
+CREATE TABLE IF NOT EXISTS sys_document_change (
+    id             INTEGER       PRIMARY KEY AUTOINCREMENT,
+    module_id      VARCHAR(50)   NOT NULL,
+    target_entity  VARCHAR(100)  NOT NULL,
+    logical_id     INTEGER       NOT NULL,           -- 单据逻辑 id
+    version_no     INTEGER       NOT NULL,           -- 该变更对应的版本号
+    business_no    VARCHAR(50),                      -- 审批流 (还原可空)
+    baseline       TEXT,                             -- 变更前主表快照 JSON
+    patch          TEXT,                             -- field-level delta JSON [{field,label,before,after}]
+    change_summary TEXT,                             -- 人类可读摘要
+    status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING',  -- PENDING / APPLIED / REJECTED
+    source         VARCHAR(20)   NOT NULL DEFAULT 'APPROVAL', -- APPROVAL / RESTORE
+    operator       VARCHAR(64),
+    created_at     DATETIME      DEFAULT CURRENT_TIMESTAMP,
+    applied_at     DATETIME,
+    UNIQUE(target_entity, logical_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_change_logical ON sys_document_change(target_entity, logical_id);
+CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(business_no);
 
 -- 订单明细从表 (SUB, 1:N)
 CREATE TABLE IF NOT EXISTS order_items (

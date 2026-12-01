@@ -372,15 +372,15 @@ const getSubTableVisibleFields = (sub) => {
   return visible.length > 0 ? visible : sub.fields;
 };
 
-// 单据生命周期数值状态 → 文案 (0 草稿 / (0,100) 审批步骤 / 100 完结 / -100 取消)
+// 单据生命周期数值状态 → 文案 (0 草稿 / (0,99) 审批步骤 / 99 完结归档 / -99 取消归档)
 const formatStatus = (status) => {
   if (status === null || status === undefined || status === '') return '-';
   const n = Number(status);
   if (Number.isNaN(n)) return status; // 非数值业务串原样显示
   if (n === 0) return '草稿';
-  if (n === 100) return '审批完结';
-  if (n === -100) return '取消';
-  if (n > 0 && n < 100) return `审批中·步骤${n}`;
+  if (n === 99) return '审批完结';
+  if (n === -99) return '取消';
+  if (n > 0 && n < 99) return `审批中·步骤${n}`;
   return status;
 };
 
@@ -388,9 +388,9 @@ const formatStatus = (status) => {
 const getStatusBadgeClass = (status) => {
   const n = Number(status);
   if (!Number.isNaN(n) && status !== null && status !== undefined && status !== '') {
-    if (n === 100) return 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50';
-    if (n === -100) return 'bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 border border-rose-200/50';
-    if (n > 0 && n < 100) return 'bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border border-amber-200/50';
+    if (n === 99) return 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50';
+    if (n === -99) return 'bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 border border-rose-200/50';
+    if (n > 0 && n < 99) return 'bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border border-amber-200/50';
     if (n === 0) return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200/50';
   }
   if (!status) return 'bg-slate-100 text-slate-600';

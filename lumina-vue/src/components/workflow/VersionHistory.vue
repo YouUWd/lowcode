@@ -19,12 +19,12 @@
 
       <div v-else-if="!recordId" class="py-6 text-center space-y-2">
         <Inbox class="w-7 h-7 text-outline mx-auto" />
-        <p class="text-xs text-on-surface-variant font-medium">保存单据并审批通过后生成版本</p>
+        <p class="text-xs text-on-surface-variant font-medium">保存单据后生成版本记录</p>
       </div>
 
       <div v-else-if="versions.length === 0" class="py-6 text-center space-y-2">
         <Inbox class="w-7 h-7 text-outline mx-auto" />
-        <p class="text-xs text-on-surface-variant font-medium">暂无版本，审批通过后自动生成</p>
+        <p class="text-xs text-on-surface-variant font-medium">暂无版本记录</p>
       </div>
 
       <div v-else class="relative border-l-2 border-outline-variant/30 pl-5 ml-2 space-y-4 py-1">
@@ -32,17 +32,15 @@
           <span class="absolute -left-[27px] top-1 w-3.5 h-3.5 rounded-full border-2 bg-surface"
                 :class="v.isCurrent ? 'border-primary' : 'border-outline-variant'"></span>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold text-on-surface flex items-center gap-1.5">
+            <span class="text-xs font-bold text-on-surface flex items-center gap-1.5 flex-wrap">
               v{{ v.versionNo }}
               <span v-if="v.isCurrent" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-primary/10 text-primary border border-primary/20">当前</span>
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border"
-                    :class="v.source === 'RESTORE' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'">
-                {{ v.source === 'RESTORE' ? '还原' : '审批' }}
-              </span>
+              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border" :class="statusBadgeClass(v.status)">{{ formatStatus(v.status) }}</span>
+              <span v-if="v.source === 'RESTORE'" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200">还原</span>
             </span>
             <div class="flex items-center gap-2">
               <button @click="openVersion(v)" class="text-[10px] font-semibold text-on-surface-variant hover:text-primary transition-colors cursor-pointer">查看</button>
-              <button v-if="!v.isCurrent" @click="restore(v)" :disabled="restoring === v.versionNo"
+              <button v-if="canRestore(v)" @click="restore(v)" :disabled="restoring === v.versionNo"
                       class="text-[10px] font-bold text-primary hover:text-primary/80 transition-colors cursor-pointer disabled:opacity-50">
                 {{ restoring === v.versionNo ? '还原中' : '还原' }}
               </button>
@@ -71,7 +69,7 @@
             @cancel="viewing = null"
           />
           <div class="mt-3 flex justify-end">
-            <button v-if="!viewing.isCurrent" @click="restore(viewing)" :disabled="restoring === viewing.versionNo"
+            <button v-if="canRestore(viewing)" @click="restore(viewing)" :disabled="restoring === viewing.versionNo"
                     class="px-5 py-2 text-xs font-bold bg-primary text-on-primary rounded-xl hover:bg-primary/90 cursor-pointer disabled:opacity-50 shadow-sm">
               {{ restoring === viewing.versionNo ? '还原中...' : '还原此版本' }}
             </button>
@@ -101,6 +99,25 @@ const loading = ref(false);
 const versions = ref([]);
 const viewing = ref(null);
 const restoring = ref(null);
+
+// 生命周期数值状态 → 文案 (0 草稿 / (0,99) 审批步骤 / 99 完结归档 / -99 取消归档)
+const formatStatus = (s) => {
+  const n = Number(s);
+  if (n === 0) return '草稿';
+  if (n === 99) return '审批完结';
+  if (n === -99) return '取消';
+  if (n > 0 && n < 99) return `审批中·步骤${n}`;
+  return '—';
+};
+const statusBadgeClass = (s) => {
+  const n = Number(s);
+  if (n === 99) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (n === -99) return 'bg-rose-50 text-rose-700 border-rose-200';
+  if (n > 0 && n < 99) return 'bg-amber-50 text-amber-700 border-amber-200';
+  return 'bg-slate-100 text-slate-600 border-slate-200';
+};
+// 仅非当前、且已定稿 (草稿 0 / 完结 99) 的版本可还原；在途/取消版本不可还原
+const canRestore = (v) => !v.isCurrent && (Number(v.status) === 0 || Number(v.status) === 99);
 
 const load = async () => {
   if (!props.moduleId) return;

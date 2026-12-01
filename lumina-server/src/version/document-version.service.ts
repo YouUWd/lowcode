@@ -6,16 +6,24 @@ import { ModulesService } from '../modules/modules.service';
 /** 系统维护列 / 生命周期列：不参与业务变更对比与 patch，也不随提案直接写入 */
 const SYSTEM_COLUMNS = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
 
+/** 变更记录表 (业务库自包含，合并原 sys_change_patch + sys_document_version) */
+const CHANGE_TABLE = 'sys_document_change';
+
+/** 生命周期归档值：99 审批完结 / -99 取消 (与 workflow macro_status 对齐) */
+const STATUS_FINALIZED = 99;
+const STATUS_CANCELLED = -99;
+
 const safeJsonParse = (str: any, def: any) => {
   try { return str ? JSON.parse(str) : def; } catch { return def; }
 };
 
 /**
- * 单据变更与版本服务 (路线 A：业务表冗余版本行)。
+ * 单据变更与版本服务 (路线 A：业务表冗余版本行，业务库自包含)。
  * - 版本即业务表真实行 (orders.logical_id + version)，全链路复用引擎查询/脱敏/渲染。
- * - sys_change_patch：独立变更详情存储 (field-level patch + baseline)，供审批人查看修改前后。
- * - sys_document_version：版本元数据登记 (无 snapshot)，审批完结/还原时登记一条。
- * - 生命周期由 orders.status 驱动：0 草稿 / (0,100) 审批步骤 / 100 完结 / -100 取消。
+ * - sys_document_change (业务库)：每条对应一个版本行的变更明细 (baseline + field-level patch)
+ *   与出处 (审批流/操作人/来源)，取代原配置库 sys_change_patch + sys_document_version。
+ * - 生命周期由 orders.status 驱动：0 草稿 / (0,99) 审批步骤 / 99 审批完结 / -99 取消。
+ *   99 与 -99 即「归档」冻结禁改；冻结后再变更复制出新版本行，老行归档为历史。
  */
 @Injectable()
 export class DocumentVersionService {
@@ -68,41 +76,17 @@ export class DocumentVersionService {
     return (v === null || v === undefined || v === '') ? '空' : String(v);
   }
 
-  /** 预备 patch (事务前调用：读元数据/基线，避免事务内读配置库死锁) */
-  async preparePatch(moduleId: string, baselineMain: any, payload: any) {
-    const meta = await this.getMeta(moduleId);
-    const patch = this.computePatch(baselineMain, payload, meta.mainTable.fields);
-    return { baseline: baselineMain || null, patch };
-  }
-
-  /** 事务内写入变更详情 (独立存储 sys_change_patch)，与实例原子落库 */
-  async savePatch(trx: Knex.Transaction, params: {
-    businessNo: string; moduleId: string; entity: string; recordId: any;
-    baseline: any; patch: any[];
-  }) {
-    const [id] = await trx('sys_change_patch').insert({
-      business_no: params.businessNo,
-      module_id: params.moduleId,
-      target_entity: params.entity,
-      target_record_id: String(params.recordId),
-      baseline: params.baseline ? JSON.stringify(params.baseline) : null,
-      patch: JSON.stringify(params.patch || []),
-      status: 'PENDING',
-    });
-    return id;
-  }
-
-  /** 变更对比 (审批人查看修改前→修改后)：以独立 patch 存储为准，按角色脱敏 + 漂移检测 */
+  /** 变更对比 (审批人查看修改前→修改后)：以业务库变更记录为准，按角色脱敏 + 漂移检测 */
   async getChangeSet(businessNo: string, roleCode: string) {
-    const patchRow = await this.configDb('sys_change_patch').where({ business_no: businessNo }).first();
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
     if (!instance) throw new NotFoundException(`流程实例不存在: ${businessNo}`);
+    const changeRow = await this.businessDb(CHANGE_TABLE).where({ business_no: businessNo }).first();
 
     let baseline: any;
     let proposed: any;
-    if (patchRow) {
-      baseline = safeJsonParse(patchRow.baseline, null);
-      const patch = safeJsonParse(patchRow.patch, []);
+    if (changeRow) {
+      baseline = safeJsonParse(changeRow.baseline, null);
+      const patch = safeJsonParse(changeRow.patch, []);
       proposed = { ...(baseline || {}) };
       patch.forEach((p: any) => { proposed[p.field] = p.after; });
     } else {
@@ -118,8 +102,8 @@ export class DocumentVersionService {
       actionType: instance.action_type,
       reason: instance.reason,
       macroStatus: instance.macro_status,
-      patchId: patchRow?.id ?? null,
-      patchStatus: patchRow?.status ?? null,
+      patchId: changeRow?.id ?? null,
+      patchStatus: changeRow?.status ?? null,
       ...changeSet,
     };
   }
@@ -128,10 +112,10 @@ export class DocumentVersionService {
   //  版本行操作 (业务库)
   // ============================================================
 
-  /** 当前生效版本行 (status<>-100 的最新 version) */
+  /** 当前生效版本行 (status<>-99 的最新 version) */
   private async currentRow(meta: any, logicalId: any): Promise<any> {
     return this.businessDb(meta.mainTable.tableName)
-      .where('logical_id', logicalId).where('status', '<>', -100)
+      .where('logical_id', logicalId).where('status', '<>', STATUS_CANCELLED)
       .orderBy('version', 'desc').first();
   }
 
@@ -158,85 +142,112 @@ export class DocumentVersionService {
     return out;
   }
 
-  /** 复制一个版本行 (主表业务字段 + 明细 + 标签) 到新版本物理 id (事务内原子复制) */
+  /** 复制一个版本行 (主表业务字段 + 明细 + 标签) 到新版本物理 id。db 为调用方事务，保证原子。 */
   private async copyVersionRow(meta: any, srcPhysicalId: any, opts: {
     logicalId: any; version: number; status: number; mainOverrides?: Record<string, any>;
-  }): Promise<number> {
+  }, db: Knex | Knex.Transaction): Promise<number> {
     const t = meta.mainTable.tableName;
-    const src = await this.businessDb(t).where('id', srcPhysicalId).first();
+    const src = await db(t).where('id', srcPhysicalId).first();
     if (!src) throw new NotFoundException(`源版本行不存在: ${srcPhysicalId}`);
     const business = this.mainBusinessFields(meta, src);
     const overrides = this.mainBusinessFields(meta, opts.mainOverrides || {});
     // junction 表同时出现在 subTables 与 relations，统一由 relation 循环复制，避免重复插入
     const junctionTables = new Set(meta.relations.map((r: any) => r.junctionTable));
 
-    return this.businessDb.transaction(async (trx) => {
-      const [newId] = await trx(t).insert({
-        ...business,
-        ...overrides,
-        logical_id: opts.logicalId,
-        version: opts.version,
-        status: opts.status,
-        created_at: trx.fn.now(),
-        updated_at: trx.fn.now(),
-      });
-
-      // 复制明细 (1:N，跳过 junction)
-      for (const sub of meta.subTables) {
-        if (junctionTables.has(sub.tableName)) continue;
-        const children = await trx(sub.tableName).where(sub.foreignKey, srcPhysicalId);
-        for (const child of children) {
-          const row: Record<string, any> = { [sub.foreignKey]: newId };
-          for (const f of sub.fields) {
-            if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
-            if (child[f.columnName] !== undefined) row[f.columnName] = child[f.columnName];
-          }
-          await trx(sub.tableName).insert(row);
-        }
-      }
-      // 复制标签 (N:M junction)
-      for (const rel of meta.relations) {
-        const links = await trx(rel.junctionTable).where(rel.leftFk, srcPhysicalId);
-        for (const link of links) {
-          await trx(rel.junctionTable).insert({ [rel.leftFk]: newId, [rel.rightFk]: link[rel.rightFk] });
-        }
-      }
-      return newId;
+    const [newId] = await db(t).insert({
+      ...business,
+      ...overrides,
+      logical_id: opts.logicalId,
+      version: opts.version,
+      status: opts.status,
+      created_at: db.fn.now(),
+      updated_at: db.fn.now(),
     });
+
+    // 复制明细 (1:N，跳过 junction)
+    for (const sub of meta.subTables) {
+      if (junctionTables.has(sub.tableName)) continue;
+      const children = await db(sub.tableName).where(sub.foreignKey, srcPhysicalId);
+      for (const child of children) {
+        const row: Record<string, any> = { [sub.foreignKey]: newId };
+        for (const f of sub.fields) {
+          if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
+          if (child[f.columnName] !== undefined) row[f.columnName] = child[f.columnName];
+        }
+        await db(sub.tableName).insert(row);
+      }
+    }
+    // 复制标签 (N:M junction)
+    for (const rel of meta.relations) {
+      const links = await db(rel.junctionTable).where(rel.leftFk, srcPhysicalId);
+      for (const link of links) {
+        await db(rel.junctionTable).insert({ [rel.leftFk]: newId, [rel.rightFk]: link[rel.rightFk] });
+      }
+    }
+    return newId;
   }
 
-  /** 将提案 payload 的主表业务字段 (+ 可选明细/标签) 应用到指定物理行 */
-  private async applyProposal(meta: any, physicalId: any, payload: any) {
+  /** 将提案 payload 的主表业务字段 (+ 可选明细/标签) 应用到指定物理行。db 为调用方事务。 */
+  private async applyProposal(meta: any, physicalId: any, payload: any, db: Knex | Knex.Transaction) {
     const t = meta.mainTable.tableName;
     const main = payload?.[t] || payload || {};
     const fields = this.mainBusinessFields(meta, main);
     if (Object.keys(fields).length > 0) {
-      await this.businessDb(t).where('id', physicalId).update({ ...fields, updated_at: this.businessDb.fn.now() });
+      await db(t).where('id', physicalId).update({ ...fields, updated_at: db.fn.now() });
     }
     // 明细全量覆盖 (若提案携带；junction 由 relation 循环处理)
     const junctionTables = new Set(meta.relations.map((r: any) => r.junctionTable));
     for (const sub of meta.subTables) {
       if (junctionTables.has(sub.tableName)) continue;
       if (main[sub.tableName] === undefined) continue;
-      await this.businessDb(sub.tableName).where(sub.foreignKey, physicalId).delete();
+      await db(sub.tableName).where(sub.foreignKey, physicalId).delete();
       for (const item of main[sub.tableName] || []) {
         const row: Record<string, any> = { [sub.foreignKey]: physicalId };
         for (const f of sub.fields) {
           if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
           if (item[f.columnName] !== undefined) row[f.columnName] = item[f.columnName];
         }
-        await this.businessDb(sub.tableName).insert(row);
+        await db(sub.tableName).insert(row);
       }
     }
     // 标签全量覆盖 (若提案携带)
     for (const rel of meta.relations) {
       if (main[rel.rightTable] === undefined) continue;
-      await this.businessDb(rel.junctionTable).where(rel.leftFk, physicalId).delete();
+      await db(rel.junctionTable).where(rel.leftFk, physicalId).delete();
       const ids = [...new Set((main[rel.rightTable] || []).map((r: any) => r.id).filter((v: any) => v != null))];
       for (const tid of ids) {
-        await this.businessDb(rel.junctionTable).insert({ [rel.leftFk]: physicalId, [rel.rightFk]: tid });
+        await db(rel.junctionTable).insert({ [rel.leftFk]: physicalId, [rel.rightFk]: tid });
       }
     }
+  }
+
+  /** 写入/更新变更记录 (幂等：同 entity+logical+version 已存在则更新)。db 为调用方事务。 */
+  private async upsertChangeRecord(db: Knex | Knex.Transaction, p: {
+    moduleId: string; entity: string; logicalId: any; versionNo: number; businessNo: string | null;
+    baseline: any; patch: any[]; summary: string; status: string; source: string; operator: string;
+  }): Promise<number> {
+    const data: Record<string, any> = {
+      module_id: p.moduleId,
+      target_entity: p.entity,
+      logical_id: p.logicalId,
+      version_no: p.versionNo,
+      business_no: p.businessNo,
+      baseline: p.baseline ? JSON.stringify(p.baseline) : null,
+      patch: JSON.stringify(p.patch || []),
+      change_summary: p.summary,
+      status: p.status,
+      source: p.source,
+      operator: p.operator,
+      applied_at: p.status === 'APPLIED' ? db.fn.now() : null,
+    };
+    const existing = await db(CHANGE_TABLE)
+      .where({ target_entity: p.entity, logical_id: p.logicalId, version_no: p.versionNo }).first();
+    if (existing) {
+      await db(CHANGE_TABLE).where({ id: existing.id }).update(data);
+      return existing.id;
+    }
+    const [id] = await db(CHANGE_TABLE).insert(data);
+    return id;
   }
 
   // ============================================================
@@ -244,10 +255,11 @@ export class DocumentVersionService {
   // ============================================================
 
   /**
-   * 发起变更：准备工作版本行并置为审批起始步骤。
-   * - UPDATE 草稿(0)：原地应用提案，置 status=initialStatus。
-   * - UPDATE 冻结(100/-100)：复制当前 + 提案生成新版本行 (version=max+1)，置 status=initialStatus。
+   * 发起变更：准备工作版本行并置为审批起始步骤，同时写入变更记录 (PENDING)。
+   * - UPDATE 草稿(0)：原地应用提案，置 status=initialStatus (不产生冗余版本)。
+   * - UPDATE 冻结(99/-99)：复制当前 + 提案生成新版本行 (version=max+1)，老行归档为历史。
    * - INSERT：按提案创建首版 (version=1)，回填实例 target_record_id。
+   * 版本行与变更记录在同一业务事务内原子落库。
    */
   async beginChange(businessNo: string, initialStatus: number): Promise<any> {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
@@ -255,24 +267,33 @@ export class DocumentVersionService {
     const meta = await this.getMeta(instance.module_id);
     if (!this.engineService.isVersioned(meta)) return null;
     const payload = safeJsonParse(instance.payload, {});
+    const baseline = safeJsonParse(instance.baseline, null);
     const t = meta.mainTable.tableName;
+    const mainPayload = payload?.[t] || payload || {};
+    const patch = this.computePatch(baseline, mainPayload, meta.mainTable.fields);
+    const summary = this.summarize(patch);
+    const operator = instance.submitter_id;
 
     try {
       if (instance.action_type === 'INSERT') {
-        const main = payload?.[t] || payload || {};
-        const fields = this.mainBusinessFields(meta, main);
-        const [newId] = await this.businessDb(t).insert({
-          ...fields, logical_id: 0, version: 1, status: initialStatus,
-          created_at: this.businessDb.fn.now(), updated_at: this.businessDb.fn.now(),
+        let newId: any;
+        await this.businessDb.transaction(async (trx) => {
+          const fields = this.mainBusinessFields(meta, mainPayload);
+          [newId] = await trx(t).insert({
+            ...fields, logical_id: 0, version: 1, status: initialStatus,
+            created_at: trx.fn.now(), updated_at: trx.fn.now(),
+          });
+          await trx(t).where('id', newId).update({ logical_id: newId });
+          await this.applyProposal(meta, newId, payload, trx);
+          await this.upsertChangeRecord(trx, {
+            moduleId: instance.module_id, entity: t, logicalId: newId, versionNo: 1, businessNo,
+            baseline, patch, summary, status: 'PENDING', source: 'APPROVAL', operator,
+          });
         });
-        await this.businessDb(t).where('id', newId).update({ logical_id: newId });
-        await this.applyProposal(meta, newId, payload);
         await this.configDb('sys_approval_instance').where({ business_no: businessNo })
           .update({ target_record_id: String(newId) });
-        await this.configDb('sys_change_patch').where({ business_no: businessNo })
-          .update({ target_record_id: String(newId) });
         console.log(`[Version] ${t} 新建单据 #${newId} 进入审批 (status=${initialStatus})`);
-        return { logicalId: newId, physicalId: newId };
+        return { logicalId: newId, physicalId: newId, version: 1 };
       }
 
       const logicalId = instance.target_record_id;
@@ -281,20 +302,33 @@ export class DocumentVersionService {
       if (!cur) throw new NotFoundException(`单据不存在: ${logicalId}`);
 
       if (Number(cur.status) === 0) {
-        // 草稿：原地应用提案并进入审批
-        await this.applyProposal(meta, cur.id, payload);
-        await this.businessDb(t).where('id', cur.id).update({ status: initialStatus, updated_at: this.businessDb.fn.now() });
+        // 草稿：原地应用提案并进入审批 (不产生新版本)
+        await this.businessDb.transaction(async (trx) => {
+          await this.applyProposal(meta, cur.id, payload, trx);
+          await trx(t).where('id', cur.id).update({ status: initialStatus, updated_at: trx.fn.now() });
+          await this.upsertChangeRecord(trx, {
+            moduleId: instance.module_id, entity: t, logicalId, versionNo: cur.version, businessNo,
+            baseline, patch, summary, status: 'PENDING', source: 'APPROVAL', operator,
+          });
+        });
         console.log(`[Version] ${t}#${logicalId} 草稿 v${cur.version} 进入审批 (status=${initialStatus})`);
-        return { logicalId, physicalId: cur.id };
+        return { logicalId, physicalId: cur.id, version: cur.version };
       }
 
-      // 冻结：复制当前 + 提案 → 新版本行
+      // 冻结 (99/-99 归档)：复制当前 + 提案 → 新版本行，老行归档为历史
       const nextVer = (await this.maxVersion(meta, logicalId)) + 1;
-      const newId = await this.copyVersionRow(meta, cur.id, {
-        logicalId, version: nextVer, status: initialStatus, mainOverrides: payload?.[t] || payload,
+      let newId: any;
+      await this.businessDb.transaction(async (trx) => {
+        newId = await this.copyVersionRow(meta, cur.id, {
+          logicalId, version: nextVer, status: initialStatus, mainOverrides: mainPayload,
+        }, trx);
+        await this.applyProposal(meta, newId, payload, trx);
+        await this.upsertChangeRecord(trx, {
+          moduleId: instance.module_id, entity: t, logicalId, versionNo: nextVer, businessNo,
+          baseline, patch, summary, status: 'PENDING', source: 'APPROVAL', operator,
+        });
       });
-      await this.applyProposal(meta, newId, payload);
-      console.log(`[Version] ${t}#${logicalId} 冻结后变更 → 新版本 v${nextVer} 进入审批 (status=${initialStatus})`);
+      console.log(`[Version] ${t}#${logicalId} 归档后变更 → 新版本 v${nextVer} 进入审批 (status=${initialStatus})`);
       return { logicalId, physicalId: newId, version: nextVer };
     } catch (e) {
       console.error(`[Version] 流程 ${businessNo} 发起变更失败: ${(e as Error).message}`);
@@ -315,7 +349,7 @@ export class DocumentVersionService {
     }
   }
 
-  /** 终审通过：工作版本行 status→100，登记版本，patch 置 APPLIED */
+  /** 终审通过：工作版本行 status→99 (归档)，变更记录置 APPLIED */
   async finalizeChange(businessNo: string): Promise<any> {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
     if (!instance || instance.macro_status !== 99) return null;
@@ -328,31 +362,22 @@ export class DocumentVersionService {
     // DELETE：审批通过后删除全部版本
     if (instance.action_type === 'DELETE') {
       await this.engineService.deleteModuleRecord(instance.module_id, logicalId);
-      await this.configDb('sys_change_patch').where({ business_no: businessNo }).update({ status: 'APPLIED', applied_at: this.configDb.fn.now() });
+      await this.businessDb(CHANGE_TABLE).where({ business_no: businessNo })
+        .update({ status: 'APPLIED', applied_at: this.businessDb.fn.now() });
       console.log(`[Version] ${t}#${logicalId} 删除审批通过，已删除全部版本`);
       return { deleted: true };
     }
 
     const work = await this.workingRow(meta, logicalId);
     if (!work) return null;
-    await this.businessDb(t).where('id', work.id).update({ status: 100, updated_at: this.businessDb.fn.now() });
-
-    const patchRow = await this.configDb('sys_change_patch').where({ business_no: businessNo }).first();
-    const patch = patchRow ? safeJsonParse(patchRow.patch, []) : [];
-    const versionId = await this.registerVersion(meta, logicalId, work.version, {
-      businessNo, patchId: patchRow?.id ?? null, changeSummary: this.summarize(patch),
-      source: 'APPROVAL', operator: instance.submitter_id,
-    });
-    if (patchRow) {
-      await this.configDb('sys_change_patch').where({ id: patchRow.id }).update({
-        status: 'APPLIED', version_id: versionId, applied_at: this.configDb.fn.now(),
-      });
-    }
-    console.log(`[Version] ${t}#${logicalId} 审批完结 → v${work.version} 冻结 (status=100)`);
-    return { versionId, versionNo: work.version };
+    await this.businessDb(t).where('id', work.id).update({ status: STATUS_FINALIZED, updated_at: this.businessDb.fn.now() });
+    await this.businessDb(CHANGE_TABLE).where({ business_no: businessNo })
+      .update({ status: 'APPLIED', applied_at: this.businessDb.fn.now() });
+    console.log(`[Version] ${t}#${logicalId} 审批完结 → v${work.version} 归档 (status=${STATUS_FINALIZED})`);
+    return { versionNo: work.version };
   }
 
-  /** 驳回/撤回：工作版本行 status→-100，patch 置 REJECTED */
+  /** 驳回/撤回：工作版本行 status→-99 (取消归档)，变更记录置 REJECTED */
   async cancelChange(businessNo: string): Promise<void> {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
     if (!instance || !instance.target_record_id) return;
@@ -361,67 +386,49 @@ export class DocumentVersionService {
     const work = await this.workingRow(meta, instance.target_record_id);
     if (work) {
       await this.businessDb(meta.mainTable.tableName).where('id', work.id)
-        .update({ status: -100, updated_at: this.businessDb.fn.now() });
+        .update({ status: STATUS_CANCELLED, updated_at: this.businessDb.fn.now() });
     }
-    await this.configDb('sys_change_patch').where({ business_no: businessNo }).update({ status: 'REJECTED' });
-    console.log(`[Version] ${meta.mainTable.tableName}#${instance.target_record_id} 审批驳回 → v${work?.version} 取消 (status=-100)`);
-  }
-
-  /** 登记版本元数据 (幂等：同 entity+record+version 已存在则复用) */
-  private async registerVersion(meta: any, logicalId: any, versionNo: number, info: {
-    businessNo: string | null; patchId: number | null; changeSummary: string; source: string; operator: string;
-  }): Promise<number> {
-    const entity = meta.mainTable.tableName;
-    const existing = await this.configDb('sys_document_version')
-      .where({ target_entity: entity, target_record_id: String(logicalId), version_no: versionNo }).first();
-    if (existing) return existing.id;
-    const [id] = await this.configDb('sys_document_version').insert({
-      module_id: meta.moduleId || meta.id,
-      target_entity: entity,
-      target_record_id: String(logicalId),
-      version_no: versionNo,
-      business_no: info.businessNo,
-      patch_id: info.patchId,
-      change_summary: info.changeSummary,
-      source: info.source,
-      operator: info.operator,
-    });
-    return id;
+    await this.businessDb(CHANGE_TABLE).where({ business_no: businessNo }).update({ status: 'REJECTED' });
+    console.log(`[Version] ${meta.mainTable.tableName}#${instance.target_record_id} 审批驳回 → v${work?.version} 取消归档 (status=${STATUS_CANCELLED})`);
   }
 
   // ============================================================
   //  版本查询 / 还原
   // ============================================================
 
-  /** 版本列表 (登记元数据 + 当前生效版本标记) */
+  /** 版本列表：业务表全部版本行 + 变更记录元数据 + 当前生效版本标记 */
   async listVersions(moduleId: string, recordId: any) {
     const meta = await this.getMeta(moduleId);
     const entity = meta.mainTable.tableName;
-    const rows = await this.configDb('sys_document_version')
-      .where({ target_entity: entity, target_record_id: String(recordId) })
-      .orderBy('version_no', 'desc');
+    const rows = await this.businessDb(entity)
+      .where('logical_id', recordId).orderBy('version', 'desc')
+      .select('id', 'version', 'status', 'created_at', 'updated_at');
+    const changes = await this.businessDb(CHANGE_TABLE)
+      .where({ target_entity: entity, logical_id: recordId });
+    const changeMap = new Map(changes.map((c: any) => [Number(c.version_no), c]));
     const cur = this.engineService.isVersioned(meta) ? await this.currentRow(meta, recordId) : null;
-    return rows.map(r => ({
-      id: r.id,
-      versionNo: r.version_no,
-      businessNo: r.business_no,
-      patchId: r.patch_id,
-      changeSummary: r.change_summary,
-      source: r.source,
-      operator: r.operator,
-      createdAt: r.created_at,
-      isCurrent: cur ? Number(cur.version) === Number(r.version_no) : false,
-    }));
+    return rows.map((r: any) => {
+      const c: any = changeMap.get(Number(r.version));
+      return {
+        id: r.id,
+        versionNo: r.version,
+        status: r.status,
+        businessNo: c?.business_no ?? null,
+        patchId: c?.id ?? null,
+        changeSummary: c?.change_summary ?? (Number(r.version) === 1 ? '初始版本' : ''),
+        source: c?.source ?? 'INITIAL',
+        operator: c?.operator ?? null,
+        createdAt: c?.created_at ?? r.created_at,
+        patchStatus: c?.status ?? null,
+        isCurrent: cur ? Number(cur.version) === Number(r.version) : false,
+      };
+    });
   }
 
-  /** 版本详情：登记元数据 + 按 (logical_id, version) 走引擎查询业务行 (按角色脱敏) + 关联 patch */
+  /** 版本详情：按 (logical_id, version) 走引擎查询业务行 (按角色脱敏) + 变更记录 patch */
   async getVersion(moduleId: string, recordId: any, versionNo: number, roleCode: string) {
     const meta = await this.getMeta(moduleId);
     const entity = meta.mainTable.tableName;
-    const row = await this.configDb('sys_document_version')
-      .where({ target_entity: entity, target_record_id: String(recordId), version_no: versionNo }).first();
-    if (!row) throw new NotFoundException(`版本不存在: v${versionNo}`);
-
     const withTables = [
       ...meta.subTables.map((s: any) => ({ tableName: s.tableName })),
       ...meta.relations.map((r: any) => ({ tableName: r.rightTable })),
@@ -429,25 +436,26 @@ export class DocumentVersionService {
     const document = await this.engineService.executeQueryPayload(
       moduleId, { id: recordId, version: versionNo, with: withTables } as any, roleCode || 'viewer',
     );
-    const patchRow = row.patch_id
-      ? await this.configDb('sys_change_patch').where({ id: row.patch_id }).first()
-      : null;
+    if (!document || !document[entity]) throw new NotFoundException(`版本不存在: v${versionNo}`);
+    const change = await this.businessDb(CHANGE_TABLE)
+      .where({ target_entity: entity, logical_id: recordId, version_no: versionNo }).first();
     return {
-      id: row.id,
-      versionNo: row.version_no,
-      businessNo: row.business_no,
-      changeSummary: row.change_summary,
-      source: row.source,
-      operator: row.operator,
-      createdAt: row.created_at,
-      document: document || {},
-      patch: patchRow ? safeJsonParse(patchRow.patch, []) : [],
+      id: change?.id ?? null,
+      versionNo,
+      status: document[entity].status,
+      businessNo: change?.business_no ?? null,
+      changeSummary: change?.change_summary ?? '',
+      source: change?.source ?? 'INITIAL',
+      operator: change?.operator ?? null,
+      createdAt: change?.created_at ?? document[entity].created_at,
+      document,
+      patch: change ? safeJsonParse(change.patch, []) : [],
     };
   }
 
   /**
-   * 还原历史版本：前向操作——复制目标版本行 → 新版本 (status=100, source=RESTORE)，不破坏版本链。
-   * 完整单据 (主表+明细+标签) 一并还原。
+   * 还原历史版本：前向操作——复制目标版本行 → 新版本 (status=99 归档, source=RESTORE)，不破坏版本链。
+   * 完整单据 (主表+明细+标签) 一并还原；变更记录直接 APPLIED。
    */
   async restoreVersion(moduleId: string, recordId: any, versionNo: number, operator: string) {
     const meta = await this.getMeta(moduleId);
@@ -459,19 +467,23 @@ export class DocumentVersionService {
     if (!target) throw new NotFoundException(`版本不存在: v${versionNo}`);
 
     const cur = await this.currentRow(meta, recordId);
-    if (cur && Number(cur.status) > 0 && Number(cur.status) < 100) {
+    if (cur && Number(cur.status) > 0 && Number(cur.status) < STATUS_FINALIZED) {
       throw new BadRequestException('单据存在审批在途的变更，请先处理完毕再还原');
     }
 
     const nextVer = (await this.maxVersion(meta, recordId)) + 1;
-    const newId = await this.copyVersionRow(meta, target.id, {
-      logicalId: recordId, version: nextVer, status: 100,
+    let newId: any;
+    await this.businessDb.transaction(async (trx) => {
+      newId = await this.copyVersionRow(meta, target.id, {
+        logicalId: recordId, version: nextVer, status: STATUS_FINALIZED,
+      }, trx);
+      await this.upsertChangeRecord(trx, {
+        moduleId, entity, logicalId: recordId, versionNo: nextVer, businessNo: null,
+        baseline: null, patch: [], summary: `还原自 v${versionNo}`, status: 'APPLIED', source: 'RESTORE',
+        operator: operator || 'admin',
+      });
     });
-    const versionId = await this.registerVersion(meta, recordId, nextVer, {
-      businessNo: null, patchId: null, changeSummary: `还原自 v${versionNo}`,
-      source: 'RESTORE', operator: operator || 'admin',
-    });
-    console.log(`[Version] ${entity}#${recordId} 还原 v${versionNo} → 新版本 v${nextVer} (status=100)`);
-    return { versionId, versionNo: nextVer, restoredFrom: versionNo, physicalId: newId };
+    console.log(`[Version] ${entity}#${recordId} 还原 v${versionNo} → 新版本 v${nextVer} (status=${STATUS_FINALIZED})`);
+    return { versionNo: nextVer, restoredFrom: versionNo, physicalId: newId };
   }
 }

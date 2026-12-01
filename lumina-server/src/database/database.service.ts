@@ -330,50 +330,38 @@ export class DatabaseService {
   }
 
   /**
-   * 兼容存量配置库：创建变更详情 (sys_change_patch) 与单据版本 (sys_document_version) 表。幂等。
+   * 变更明细与版本元数据下沉业务库 (sys_document_change)，合并原配置库 sys_change_patch + sys_document_version。
+   * 移除配置库旧表 (用户约定无需保留存量 JSON)，并在业务库创建变更记录表。幂等。
    */
   private async ensureChangeVersionTables(): Promise<void> {
-    const hasPatch = await this.configDb.schema.hasTable('sys_change_patch');
-    if (!hasPatch) {
-      await this.configDb.schema.createTable('sys_change_patch', (table) => {
-        table.increments('id').primary();
-        table.string('business_no', 50).notNullable();
-        table.string('module_id', 50).notNullable();
-        table.string('target_entity', 100).notNullable();
-        table.string('target_record_id', 100).notNullable();
-        table.text('baseline').nullable();
-        table.text('patch').notNullable();
-        table.string('status', 20).defaultTo('PENDING');
-        table.integer('version_id').nullable();
-        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
-        table.timestamp('applied_at').nullable();
-      });
-      console.log('[数据库服务] ✓ 已创建 sys_change_patch 变更详情表');
+    for (const legacy of ['sys_change_patch', 'sys_document_version']) {
+      if (await this.configDb.schema.hasTable(legacy)) {
+        await this.configDb.schema.dropTable(legacy);
+        console.log(`[数据库服务] ✓ 已移除配置库旧表 ${legacy} (变更记录下沉业务库)`);
+      }
     }
-    // 版本登记表 (路线 A：版本数据在业务行，本表仅元数据，无 snapshot)。
-    // 存量带 snapshot 的旧表直接重建 (用户约定无需保留存量 JSON 版本)。
-    const hasVersion = await this.configDb.schema.hasTable('sys_document_version');
-    const legacySnapshot = hasVersion && await this.configDb.schema.hasColumn('sys_document_version', 'snapshot');
-    if (legacySnapshot) {
-      await this.configDb.schema.dropTable('sys_document_version');
-      console.log('[数据库服务] ✓ 已移除旧 sys_document_version (含 snapshot)，重建为元数据登记表');
-    }
-    if (!hasVersion || legacySnapshot) {
-      await this.configDb.schema.createTable('sys_document_version', (table) => {
+    const hasChange = await this.businessDb.schema.hasTable('sys_document_change');
+    if (!hasChange) {
+      await this.businessDb.schema.createTable('sys_document_change', (table) => {
         table.increments('id').primary();
         table.string('module_id', 50).notNullable();
         table.string('target_entity', 100).notNullable();
-        table.string('target_record_id', 100).notNullable();
+        table.integer('logical_id').notNullable();
         table.integer('version_no').notNullable();
         table.string('business_no', 50).nullable();
-        table.integer('patch_id').nullable();
+        table.text('baseline').nullable();
+        table.text('patch').nullable();
         table.text('change_summary').nullable();
-        table.string('source', 20).defaultTo('APPROVAL');
+        table.string('status', 20).notNullable().defaultTo('PENDING');
+        table.string('source', 20).notNullable().defaultTo('APPROVAL');
         table.string('operator', 64).nullable();
-        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
-        table.unique(['target_entity', 'target_record_id', 'version_no']);
+        table.timestamp('created_at').defaultTo(this.businessDb.fn.now());
+        table.timestamp('applied_at').nullable();
+        table.unique(['target_entity', 'logical_id', 'version_no']);
       });
-      console.log('[数据库服务] ✓ 已创建 sys_document_version 单据版本登记表');
+      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_doc_change_logical ON sys_document_change(target_entity, logical_id)`);
+      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_doc_change_business ON sys_document_change(business_no)`);
+      console.log('[数据库服务] ✓ 已创建业务库 sys_document_change 变更记录表');
     }
   }
 
@@ -404,11 +392,17 @@ export class DatabaseService {
       await this.businessDb.raw(`DROP TABLE orders`);
       await this.businessDb.raw(`ALTER TABLE orders_new RENAME TO orders`);
       await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_logical_version ON orders(logical_id, version)`);
-      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 100`);
+      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 99`);
       await this.businessDb.raw(`CREATE INDEX idx_orders_customer ON orders(customer_id)`);
       await this.businessDb.raw(`CREATE INDEX idx_orders_status ON orders(status)`);
       console.log('[数据库服务] ✓ orders 已升级为版本化主表 (logical_id/version/数值 status)');
     }
+
+    // 生命周期归档值对齐 workflow 宏状态：100→99、-100→-99 (幂等)；重建「单在途」部分索引 (<99)
+    await this.businessDb.raw(`UPDATE orders SET status = 99 WHERE status = 100`);
+    await this.businessDb.raw(`UPDATE orders SET status = -99 WHERE status = -100`);
+    await this.businessDb.raw(`DROP INDEX IF EXISTS ux_orders_one_in_approval`);
+    await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 99`);
 
     // 配置库：补充 logical_id/version 字段元数据 + 权限，status 改数值类型
     const ordersTable = await this.configDb('table_meta').where('table_name', 'orders').first();

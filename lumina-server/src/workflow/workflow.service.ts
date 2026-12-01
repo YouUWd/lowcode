@@ -74,19 +74,9 @@ export class WorkflowService {
       }
     }
 
-    // 生命周期守卫：单据已有审批在途的变更 (0<status<100) 时禁止重复发起
-    if (data.actionType === 'UPDATE' && baseline && Number(baseline.status) > 0 && Number(baseline.status) < 100) {
+    // 生命周期守卫：单据已有审批在途的变更 (0<status<99) 时禁止重复发起
+    if (data.actionType === 'UPDATE' && baseline && Number(baseline.status) > 0 && Number(baseline.status) < 99) {
       throw new BadRequestException('该单据已有审批在途的变更，请先处理完毕再发起');
-    }
-
-    // 预备结构化 patch (事务前读元数据，避免事务内读配置库死锁)
-    let prepared: { baseline: any; patch: any[] } | null = null;
-    if (baseline && data.payload && data.targetEntity) {
-      try {
-        prepared = await this.versionService.preparePatch(data.moduleId, baseline, data.payload);
-      } catch (e) {
-        console.warn(`[Workflow] patch 预备失败 (不影响发起): ${(e as Error).message}`);
-      }
     }
 
     const trx = await this.configDb.transaction();
@@ -122,13 +112,7 @@ export class WorkflowService {
         submitter_id: data.submitterId,
       });
 
-      // 变更详情独立落库 (sys_change_patch)，与实例原子提交
-      if (prepared && data.targetEntity && data.targetRecordId) {
-        await this.versionService.savePatch(trx, {
-          businessNo, moduleId: data.moduleId, entity: data.targetEntity,
-          recordId: data.targetRecordId, baseline: prepared.baseline, patch: prepared.patch,
-        });
-      }
+      // 变更明细 (baseline + patch) 由 beginChange 在业务库 sys_document_change 落库 (配置事务提交后)
 
       // 3. 根据节点类型生成微观 Task
       await this.generateTasksForNode(trx, businessNo, startNode);
@@ -215,7 +199,7 @@ export class WorkflowService {
 
   /**
    * 配置事务提交后，按实例宏观状态同步单据生命周期 (orders.status)：
-   * 99 → 完结(100)+登记版本；-99 → 取消(-100)；1 → 推进到当前审批步骤序号。
+   * 99 → 完结归档(99)+变更记录 APPLIED；-99 → 取消归档(-99)+变更记录 REJECTED；1 → 推进到当前审批步骤序号。
    */
   private async syncVersionLifecycle(businessNo: string) {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();

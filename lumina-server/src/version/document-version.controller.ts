@@ -3,7 +3,8 @@ import { DocumentVersionService } from './document-version.service';
 
 /**
  * 单据版本 API：版本历史、版本详情、还原历史版本。
- * 变更详情独立存储于 sys_change_patch，审批通过后作为 patch 应用并生成版本。
+ * 版本即业务表版本行；变更明细与版本元数据存于业务库 sys_document_change。
+ * 版本详情走引擎按 (logical_id, version) 查询并按角色脱敏。
  */
 @Controller('document')
 export class DocumentVersionController {

@@ -337,37 +337,8 @@ CREATE TABLE IF NOT EXISTS sys_approval_instance (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 变更详情独立存储：结构化 field-level patch，审批通过后应用到单据
-CREATE TABLE IF NOT EXISTS sys_change_patch (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    business_no VARCHAR(50) NOT NULL,
-    module_id VARCHAR(50) NOT NULL,
-    target_entity VARCHAR(100) NOT NULL,
-    target_record_id VARCHAR(100) NOT NULL,
-    baseline TEXT DEFAULT NULL,
-    patch TEXT NOT NULL,
-    status VARCHAR(20) DEFAULT 'PENDING',
-    version_id INTEGER DEFAULT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    applied_at DATETIME DEFAULT NULL
-);
-
--- 单据版本登记：版本数据即业务表版本行 (orders.logical_id + version)，本表仅登记元数据。
--- 审批完结 (status=100) 或还原 (RESTORE) 时登记一条；草稿/取消版本不登记。
-CREATE TABLE IF NOT EXISTS sys_document_version (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    module_id VARCHAR(50) NOT NULL,
-    target_entity VARCHAR(100) NOT NULL,
-    target_record_id VARCHAR(100) NOT NULL,   -- = logical_id
-    version_no INTEGER NOT NULL,
-    business_no VARCHAR(50) DEFAULT NULL,
-    patch_id INTEGER DEFAULT NULL,
-    change_summary TEXT DEFAULT NULL,
-    source VARCHAR(20) DEFAULT 'APPROVAL',    -- APPROVAL / RESTORE
-    operator VARCHAR(64) DEFAULT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(target_entity, target_record_id, version_no)
-);
+-- 变更明细与版本元数据已下沉业务库 sys_document_change (见 init_business.sql)，
+-- 配置库不再保存 sys_change_patch / sys_document_version。
 
 -- 3. 审批流运行实例任务表 (微观流转追踪)
 CREATE TABLE IF NOT EXISTS sys_approval_task (

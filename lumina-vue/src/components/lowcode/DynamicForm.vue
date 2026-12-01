@@ -295,13 +295,13 @@ const mainTableFields = computed(() => {
   return metaData.value.mainTable.fields.filter(f => !skip.includes(f.columnName));
 });
 
-// 单据当前生命周期状态 (版本化)：0 草稿可直接保存；(0,100) 审批在途 / 100 完结 / -100 取消 → 禁直接保存
+// 单据当前生命周期状态 (版本化)：0 草稿可直接保存；(0,99) 审批在途 / 99 完结归档 / -99 取消归档 → 禁直接保存
 const docStatus = computed(() => {
   const t = metaData.value.mainTable?.tableName;
   return Number(formData.value[t]?.status ?? 0);
 });
 const canDirectSave = computed(() => !isVersioned.value || docStatus.value === 0);
-const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 100));
+const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 99));
 
 // 可编辑子表由平台元数据的 editable 标志决定 (N:M 中间表 editable=false，
 // 写入统一走 relations 多选；平台已标注语义，前端不再自行推断)。
