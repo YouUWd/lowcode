@@ -156,7 +156,7 @@ const restore = async (v) => {
   }
 };
 
-const operatorLabel = (op) => getUserLabel(op) !== op ? getUserLabel(op) : getRoleLabel(op);
+const operatorLabel = (op) => { if (!op) return '—'; return getUserLabel(op) !== op ? getUserLabel(op) : getRoleLabel(op); };
 const fmtTime = (t) => t ? String(t).replace('T', ' ').substring(0, 19) : '';
 
 watch(() => [props.moduleId, props.recordId], () => { viewing.value = null; load(); });
