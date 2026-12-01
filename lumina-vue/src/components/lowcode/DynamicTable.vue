@@ -139,7 +139,7 @@
                 <div class="flex flex-wrap gap-1.5 max-w-[200px]">
                   <template v-if="ensureArray(row[rel.rightTable]).length > 0">
                     <span v-for="tag in ensureArray(row[rel.rightTable])" :key="tag.id" class="px-2 py-0.5 bg-primary/5 text-primary text-[10px] font-semibold rounded border border-primary/10">
-                      {{ tag.name }}
+                      {{ tag[rel.displayField || 'name'] }}
                     </span>
                   </template>
                   <span v-else class="text-xs text-outline">-</span>
@@ -220,8 +220,11 @@
             <List class="w-4 h-4" />
           </div>
           <div>
-            <h3 class="text-sm font-bold text-on-surface">
+            <h3 class="text-sm font-bold text-on-surface flex items-center gap-2">
               {{ drawerSubMeta.tableNameLabel || drawerSubMeta.tableName }} 明细列表
+              <span v-if="drawerSubMeta.isJunction" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-secondary/10 text-secondary border border-secondary/20">
+                N:M 中间表 · 只读
+              </span>
             </h3>
             <p class="text-[10px] text-on-surface-variant font-medium mt-0.5">
               共查询到 {{ drawerItems.length }} 条明细项数据
@@ -262,7 +265,12 @@
                   </span>
                 </template>
                 <template v-else>
-                  {{ item[f.columnName] !== null && item[f.columnName] !== undefined ? item[f.columnName] : '-' }}
+                  <!-- 平台附加的外键显示名 (<列名>_label)：优先展示语义标签，原始值次级展示 -->
+                  <span v-if="item[f.columnName + '_label'] !== undefined && item[f.columnName + '_label'] !== null && item[f.columnName + '_label'] !== '***'" class="inline-flex items-center gap-1.5">
+                    <span class="font-semibold text-on-surface">{{ item[f.columnName + '_label'] }}</span>
+                    <span class="font-mono text-[10px] text-outline">#{{ item[f.columnName] }}</span>
+                  </span>
+                  <span v-else>{{ item[f.columnName] !== null && item[f.columnName] !== undefined ? item[f.columnName] : '-' }}</span>
                 </template>
               </td>
             </tr>
@@ -352,14 +360,20 @@ const ensureArray = (val) => {
 // Filter out system ID/audit fields to display clean data in Hover Cards
 const getSubTableVisibleFields = (sub) => {
   if (!sub || !sub.fields) return [];
+  // 平台职责：明细抽屉显示哪些列由元数据 detailFields 决定
+  // (普通子表=业务列；N:M 中间表=全部字段)，前端只做通用渲染。
+  if (Array.isArray(sub.detailFields) && sub.detailFields.length > 0) {
+    return sub.detailFields
+      .map(cn => sub.fields.find(f => f.columnName === cn))
+      .filter(Boolean);
+  }
+  // 兼容旧元数据：按系统列约定过滤，过滤为空时回退全部字段。
   const visible = sub.fields.filter(f => 
     f.columnName !== 'id' && 
     !f.columnName.endsWith('_id') &&
     f.columnName !== 'created_at' &&
     f.columnName !== 'updated_at'
   );
-  // 防御：纯外键表 (如 N:M 中间表) 过滤后可能一列不剩，
-  // 回退为展示全部字段，避免抽屉有行却看似"没有数据"。
   return visible.length > 0 ? visible : sub.fields;
 };
 

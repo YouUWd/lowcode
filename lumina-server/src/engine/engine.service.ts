@@ -116,6 +116,11 @@ export class EngineService {
               }
               return cleaned;
             });
+            // 中间表明细：按关系配置附加外键显示名，返回完整可读数据
+            const junctionRel = meta.relations.find(r => r.junctionTable === subTable.tableName);
+            if (junctionRel) {
+              await this.enrichJunctionLabels(filteredChildren, junctionRel, roleCode, permMap);
+            }
             detailResult[subTable.tableName] = filteredChildren;
           }
 
@@ -271,6 +276,13 @@ export class EngineService {
                 return cleaned;
               });
             });
+
+            // 中间表明细：按关系配置附加外键显示名，返回完整可读数据
+            const junctionRel = meta.relations.find(r => r.junctionTable === subTable.tableName);
+            if (junctionRel) {
+              const allJunctionRows = rows.flatMap(r => r[subTable.tableName] || []);
+              await this.enrichJunctionLabels(allJunctionRows, junctionRel, roleCode, permMap);
+            }
           }
 
           const rel = meta.relations.find(r => r.name === withOpt.tableName || r.rightTable === withOpt.tableName);
@@ -495,6 +507,40 @@ export class EngineService {
    * 查询模块 N:M 关系右表的候选项全集 (供动态表单的多选绑定使用)
    * 按角色列权限过滤/脱敏，与 executeQueryPayload 的 RELATION 装配保持一致。
    */
+  /**
+   * 平台职责：为 N:M 中间表明细行的外键附加显示名 (<fk>_label)，
+   * 按关系配置 (displayField / leftDisplayField) 批量解析引用表的显示字段，
+   * 并按引用字段的 READ 位脱敏。前端抽屉据此直接罗列完整数据，
+   * 无需自行猜测外键含义或硬编码列名。
+   */
+  private async enrichJunctionLabels(
+    rows: Record<string, any>[],
+    rel: any,
+    roleCode: string,
+    permMap: any,
+  ) {
+    if (!rows || rows.length === 0) return;
+    const sides = [
+      { fk: rel.leftFk, table: rel.leftTable, joinCol: rel.leftJoinColumn, display: rel.leftDisplayField },
+      { fk: rel.rightFk, table: rel.rightTable, joinCol: rel.rightJoinColumn, display: rel.displayField },
+    ];
+    for (const side of sides) {
+      if (!side.fk || !side.display) continue;
+      const canRead = this.permissionsService.hasReadPermission(roleCode, side.table, side.display, permMap);
+      const labelMap = new Map<any, any>();
+      if (canRead) {
+        const ids = [...new Set(rows.map(r => r[side.fk]).filter(v => v !== null && v !== undefined && v !== '***'))];
+        if (ids.length > 0) {
+          const refs = await this.knex(side.table).select(side.joinCol, side.display).whereIn(side.joinCol, ids);
+          refs.forEach((r: any) => labelMap.set(r[side.joinCol], r[side.display]));
+        }
+      }
+      rows.forEach(r => {
+        r[`${side.fk}_label`] = canRead ? (labelMap.get(r[side.fk]) ?? null) : '***';
+      });
+    }
+  }
+
   async getRelationOptions(moduleId: string, rightTable: string, roleCode: string) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
@@ -530,6 +576,8 @@ export class EngineService {
           cleaned[f.column_name] = '***';
         }
       });
+      // 平台解析的候选项显示标签：前端直接使用 label，不再硬编码列名
+      cleaned.label = cleaned[rel.displayField || rel.rightJoinColumn];
       return cleaned;
     });
   }

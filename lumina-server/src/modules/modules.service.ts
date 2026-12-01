@@ -91,6 +91,33 @@ export class ModulesService {
       }));
     };
 
+    // 平台约定：表的显示字段 = 第一个 STRING 型业务列 (排除主键/外键/时间戳)，
+    // 无则回退主键 id。供关系候选项标签、中间表外键显示名统一使用，
+    // 前端不再硬编码具体列名 (如 name)。
+    const pickDisplayField = (fields: any[]): string => {
+      const biz = fields.find(f =>
+        f.dataType === 'STRING' &&
+        f.columnName !== 'id' &&
+        !f.columnName.endsWith('_id') &&
+        f.columnName !== 'created_at' &&
+        f.columnName !== 'updated_at'
+      );
+      return biz ? biz.columnName : 'id';
+    };
+
+    // 明细抽屉应罗列的业务列 (排除系统列)；若过滤后为空则回退全部字段。
+    const pickDetailFields = (fields: any[]): string[] => {
+      const biz = fields
+        .filter(f =>
+          f.columnName !== 'id' &&
+          !f.columnName.endsWith('_id') &&
+          f.columnName !== 'created_at' &&
+          f.columnName !== 'updated_at'
+        )
+        .map(f => f.columnName);
+      return biz.length ? biz : fields.map(f => f.columnName);
+    };
+
     const mainTableFields = await getFieldsForTable(mainTableMeta.id);
     const mainTable = {
       id: mainTableMeta.id,
@@ -122,6 +149,12 @@ export class ModulesService {
             joinType: null,
             joinOn: null,
             foreignKey: relInfo.right,
+            // 平台语义标注：普通 1:N 子表可直接编辑，抽屉罗列业务列。
+            // 若随后被检出为 N:M 中间表，会在下方覆写为只读。
+            isJunction: false,
+            junctionFor: null,
+            editable: true,
+            detailFields: pickDetailFields(fields),
             fields: fields
           });
         } else if (relInfo.relationType === 'N:1' || relInfo.relationType === '1:1') {
@@ -148,6 +181,7 @@ export class ModulesService {
           if (rightMeta.id === junctionMeta.id) continue;
           const rightRel = await this.resolveRelation(rightMeta.table_name, junctionMeta.table_name);
           if (rightRel && rightRel.relationType === '1:N') {
+              const rightFields = await getFieldsForTable(rightMeta.id);
               relations.push({
                 id: rightMeta.id,
                 name: rightMeta.table_name,
@@ -159,17 +193,32 @@ export class ModulesService {
                 rightFk: rightRel.right,
                 leftJoinColumn: leftRel.left,
                 rightJoinColumn: rightRel.left,
-                junctionId: junctionMeta.id
+                junctionId: junctionMeta.id,
+                // 平台解析的显示字段：右表候选项标签 / 中间表外键显示名
+                displayField: pickDisplayField(rightFields),
+                leftDisplayField: pickDisplayField(mainTableFields)
               });
           }
         }
       }
     }
 
-    // 说明：N:M 中间表 (如 order_tags) 仍保留在 subTables 中，
-    // 供列表页「明细」抽屉只读展示原始关联行 (id/外键对)；
-    // 写入侧统一走 relations (引擎保存时全删全插中间表)，
-    // 表单 (DynamicForm) 不为中间表渲染编辑网格，避免双重写入。
+    // 平台职责：把中间表的语义角色显式标注进元数据，前端按标志通用渲染，
+    // 不再自行推断「哪个子表是中间表 / 是否可编辑 / 抽屉该显示哪些列」：
+    // - isJunction/junctionFor：标识中间表及其所属关系；
+    // - editable=false：写入统一走关系 (引擎保存时全删全插)，表单不渲染编辑网格；
+    // - detailFields=全部字段：明细抽屉完整罗列原始关联行 (含外键)，
+    //   引擎查询时另行附加外键显示名 (<fk>_label)。
+    for (const rel of relations) {
+      const junctionSub = subTables.find(s => s.tableName === rel.junctionTable);
+      if (junctionSub) {
+        junctionSub.isJunction = true;
+        junctionSub.junctionFor = rel.name;
+        junctionSub.editable = false;
+        junctionSub.detailFields = junctionSub.fields.map(f => f.columnName);
+      }
+    }
+
     return {
       id: dbModule.id,
       name: dbModule.name,

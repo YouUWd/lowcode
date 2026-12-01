@@ -183,7 +183,7 @@
                 :checked="isRelationChecked(rel.rightTable, opt.id)"
                 @change="toggleRelation(rel.rightTable, opt)"
               />
-              <span>{{ opt.name }}</span>
+              <span>{{ opt.label ?? opt[rel.displayField || 'name'] }}</span>
             </label>
           </template>
         </div>
@@ -260,14 +260,11 @@ const mainTableFields = computed(() => {
   );
 });
 
-// 可编辑子表 = 1:N 子表 − N:M 中间表。
-// 中间表 (如 order_tags) 仍保留在 meta.subTables 供列表页明细抽屉只读展示，
-// 但表单不为其渲染编辑网格、不校验、不提交 —— 写入统一走 relations (标签多选)，
-// 否则保存时会对中间表双重写入 (子表全量覆盖 + 关系全删全插)。
-const editableSubTables = computed(() => {
-  const junctions = new Set((metaData.value.relations || []).map(r => r.junctionTable));
-  return (metaData.value.subTables || []).filter(s => !junctions.has(s.tableName));
-});
+// 可编辑子表由平台元数据的 editable 标志决定 (N:M 中间表 editable=false，
+// 写入统一走 relations 多选；平台已标注语义，前端不再自行推断)。
+const editableSubTables = computed(() =>
+  (metaData.value.subTables || []).filter(s => s.editable !== false)
+);
 
 // Helper to filter subTable columns, excluding PK and FK
 const getSubFields = (subTable) => {
