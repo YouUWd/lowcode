@@ -91,6 +91,7 @@ export class DatabaseService {
       await this.ensureWorkflowRoles();
       await this.ensureWorkflowApprovalConfig();
       await this.ensureUserRegistry();
+      await this.ensureApprovalBaseline();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -323,6 +324,19 @@ export class DatabaseService {
     }
     if (legacyNodes.length > 0) {
       console.log(`[数据库服务] ✓ 已回填 ${legacyNodes.length} 个审批节点的审批人配置`);
+    }
+  }
+
+  /**
+   * 兼容存量配置库：为审批实例补充 baseline 列 (提交时业务快照，供变更对比)。幂等。
+   */
+  private async ensureApprovalBaseline(): Promise<void> {
+    const hasColumn = await this.configDb.schema.hasColumn('sys_approval_instance', 'baseline');
+    if (!hasColumn) {
+      await this.configDb.schema.alterTable('sys_approval_instance', (table) => {
+        table.text('baseline').nullable();
+      });
+      console.log('[数据库服务] ✓ 已为 sys_approval_instance 补充 baseline 列');
     }
   }
 

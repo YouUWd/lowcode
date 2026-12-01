@@ -202,6 +202,17 @@
         >
           取消
         </button>
+        <button
+          v-if="isEditMode"
+          type="button"
+          @click="submitApproval"
+          :disabled="submitting || !hasAnyWritableField"
+          class="px-6 py-2.5 border border-primary/40 text-primary text-sm font-bold rounded-xl hover:bg-primary/5 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          title="将当前修改作为提案提交审批，审批通过后才写入业务表"
+        >
+          <Send class="w-4 h-4" />
+          <span>提交变更审批</span>
+        </button>
         <button 
           type="submit" 
           :disabled="submitting || !hasAnyWritableField"
@@ -217,7 +228,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue';
-import { FileText, RotateCw, Plus, Trash2, Save, Link } from 'lucide-vue-next';
+import { FileText, RotateCw, Plus, Trash2, Save, Link, Send } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
 
@@ -236,7 +247,7 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['save-success', 'cancel']);
+const emit = defineEmits(['save-success', 'cancel', 'submit-approval']);
 
 const isEditMode = computed(() => props.recordId !== null && props.recordId !== undefined);
 
@@ -557,6 +568,24 @@ const buildSavePayload = () => {
   });
 
   return payload;
+};
+
+// 提交变更审批：将当前编辑值作为提案 (不直接落库)，由后端捕获修改前基线，审批通过后回写
+const submitApproval = () => {
+  if (!hasAnyWritableField.value) {
+    alert('当前角色在本模块没有任何可写字段，无法提交变更。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) {
+    alert(requiredError);
+    return;
+  }
+  const main = metaData.value.mainTable;
+  if (!main) return;
+  const full = buildSavePayload();
+  const payload = full[main.tableName] || {};
+  emit('submit-approval', { mainTable: main.tableName, recordId: props.recordId, payload });
 };
 
 const handleSubmit = async () => {

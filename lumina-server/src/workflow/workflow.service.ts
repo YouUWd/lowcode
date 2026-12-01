@@ -2,6 +2,7 @@ import { Injectable, Inject, NotFoundException, BadRequestException, ForbiddenEx
 import { Knex } from 'knex';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { IdentityService } from '../identity/identity.service';
+import { EngineService } from '../engine/engine.service';
 
 export class WorkflowStartPayload {
   moduleId: string;
@@ -38,6 +39,7 @@ export class WorkflowService {
     @Inject('CONFIG_DB') private readonly configDb: Knex,
     private readonly eventEmitter: EventEmitter2,
     private readonly identityService: IdentityService,
+    private readonly engineService: EngineService,
   ) {}
 
   /**
@@ -55,6 +57,20 @@ export class WorkflowService {
    */
   async startProcess(data: WorkflowStartPayload) {
     console.log(`[Workflow] 发起流程: ${data.moduleId}`);
+
+    // 捕获修改前基线 (提交时业务快照)。须在配置事务开启前执行：
+    // 引擎读配置库元数据/权限走独立连接，事务内调用会耗尽 SQLite 单连接池导致死锁。
+    let baseline: any = null;
+    if (data.targetEntity && data.targetRecordId) {
+      try {
+        const detail = await this.engineService.executeQueryPayload(
+          data.moduleId, { id: data.targetRecordId } as any, 'admin',
+        );
+        baseline = detail?.[data.targetEntity] ?? null;
+      } catch (e) {
+        console.warn(`[Workflow] 基线快照捕获失败 (不影响发起): ${(e as Error).message}`);
+      }
+    }
 
     const trx = await this.configDb.transaction();
     try {
@@ -84,6 +100,7 @@ export class WorkflowService {
         action_type: data.actionType,
         reason: data.reason,
         payload: data.payload ? JSON.stringify(data.payload) : null,
+        baseline: baseline ? JSON.stringify(baseline) : null,
         macro_status: 1, // 1: 审批中
         submitter_id: data.submitterId,
       });
@@ -156,10 +173,36 @@ export class WorkflowService {
       }
 
       await trx.commit();
+      // 业务回写须在配置事务提交后执行 (引擎读配置库走独立连接，事务内调用会死锁)
+      await this.applyApprovedWriteback(businessNo);
       return { success: true };
     } catch (error) {
       await trx.rollback();
       throw error;
+    }
+  }
+
+  /**
+   * 审批通过后业务回写：将提案值落库 (仅 UPDATE 且携带载荷与目标记录)。
+   * 以 admin 身份写入；引擎按元数据字段过滤，系统列自动忽略。回写失败不阻断审批生效。
+   * 在配置事务提交后调用，避免引擎读配置库元数据/权限时耗尽单连接池。
+   */
+  private async applyApprovedWriteback(businessNo: string): Promise<void> {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance || instance.macro_status !== 99 || instance.action_type !== 'UPDATE' || !instance.target_record_id) {
+      return;
+    }
+    const payloadParsed = safeJsonParse(instance.payload, {});
+    if (Object.keys(payloadParsed).length === 0) return;
+    try {
+      await this.engineService.saveModuleRecord(
+        instance.module_id,
+        { [instance.target_entity]: { ...payloadParsed, id: instance.target_record_id } },
+        'admin',
+      );
+      console.log(`[Workflow] 流程 ${businessNo} 审批通过，提案变更已回写业务表 ${instance.target_entity}#${instance.target_record_id}`);
+    } catch (e) {
+      console.error(`[Workflow] 流程 ${businessNo} 业务回写失败 (审批仍生效): ${(e as Error).message}`);
     }
   }
 
@@ -492,6 +535,28 @@ export class WorkflowService {
     if (!['OR', 'AND'].includes(g.approveMode || 'OR')) {
       throw new BadRequestException(`${label}「${g.name || ''}」审批模式非法`);
     }
+  }
+
+  /**
+   * 变更内容对比 (审批人查看修改前→修改后)。委托引擎按元数据标签 + 角色脱敏组装。
+   */
+  async getChangeSet(businessNo: string, roleCode: string) {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance) {
+      throw new NotFoundException(`流程实例不存在: ${businessNo}`);
+    }
+    const baseline = safeJsonParse(instance.baseline, null);
+    const payload = safeJsonParse(instance.payload, {});
+    const changeSet = await this.engineService.getChangeSet(
+      instance.module_id, instance.target_record_id, baseline, payload, roleCode || 'viewer',
+    );
+    return {
+      businessNo,
+      actionType: instance.action_type,
+      reason: instance.reason,
+      macroStatus: instance.macro_status,
+      ...changeSet,
+    };
   }
 
   /**

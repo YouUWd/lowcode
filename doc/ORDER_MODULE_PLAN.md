@@ -117,6 +117,7 @@ erDiagram
 | `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
 | `/api/workflow/*` | 审批流 | P0 落地：`config` GET/PUT、panorama DTO、任务鉴权；P2：发起人/审批人注册表校验；`GET /instances` 支持 `moduleId/targetEntity/targetRecordId` 过滤到具体单据（见 §3.6 / §3.8 / §3.9） |
 | `GET /api/identity/users` / `roles` / `directory` | **P2 新增**：用户注册表名录 | 原始结构返回（无包装）；前端初始化加载，展示元数据按 code 叠加（见 §3.8） |
+| `GET /api/workflow/changes/:businessNo` | **新增**：变更内容对比（修改前→修改后） | 按 `X-Role` 脱敏；返回逐字段 before/after/changed/drifted + 漂移字段（见 §3.10） |
 
 ---
 
@@ -349,6 +350,30 @@ erDiagram
   - 「查看完整流程」跳转审批中心控制台；身份切换（refreshTrigger）自动刷新。
 - 新建单据未保存时提示「保存单据后即可发起审批」。
 
+### 3.10 变更内容可见：提案 → 对比 → 审批 → 回写（已执行）
+
+**问题**：审批人看不到「修改了什么」。原流程是「先保存后审批」，payload 虽存了快照但前端从未展示，
+且无修改前基线、审批通过后也无业务回写（`finalizeProcess` 仅广播事件、无监听），变更内容对审批人完全不可见。
+
+**模型升级：提案 → 审批 → 回写**
+- **基线捕获**：`startProcess` 在开启配置事务**前**快照当前业务记录存入新增 `sys_approval_instance.baseline` 列
+  （`ensureApprovalBaseline` 幂等迁移）。事务前执行是因为引擎读配置库元数据/权限走独立连接，
+  事务内调用会耗尽 SQLite 单连接池死锁。
+- **提案提交**：`DynamicForm` 编辑态新增「提交变更审批」按钮，将当前编辑值（权限感知载荷）作为提案
+  发起 UPDATE 流程，**不直接落库**；数据中心页编排发起并刷新审批面板。原「验证并保存」直接保存路径保留。
+- **变更对比 API**：`GET /api/workflow/changes/:businessNo`（`X-Role` 脱敏）。引擎 `getChangeSet` 按元数据
+  逐字段组装 `before`(基线)/`after`(提案)/`changed`/`drifted`/`masked`，排除系统列（id/created_at/updated_at）；
+  `drifted` 检测审批期间业务数据漂移（当前值 ≠ 提案值），与靶向回退机制呼应。
+- **审批通过回写**：`handleTask` 在配置事务**提交后**调用 `applyApprovedWriteback`，对 UPDATE 且携带载荷的
+  实例以 admin 身份 `saveModuleRecord` 落库（引擎按元数据字段过滤、系统列忽略）；回写失败不阻断审批生效。
+  提交后执行同样为避免引擎读配置库死锁。
+
+**前端展示**
+- 新增 `ChangeDiff.vue`：变更摘要（N 项变更/无变更）、漂移预警横幅、逐字段「修改前 → 修改后」对比表
+  （变更行高亮、旧值删除线/新值加粗、脱敏 `***`），变更字段优先排序。
+- 同页嵌入两处：数据中心单据审批面板（事由下方）与审批中心 Detail 右栏顶部（任务调度台之前），
+  审批人先看清改了什么再办理；脱敏角色取当前身份映射的数据角色。
+
 ---
 
 ## 4. 验证（已执行）
@@ -400,6 +425,16 @@ erDiagram
   - 就地办理两级审批后过滤实例 `macroStatus=99`；无参实例列表保持兼容。
   - 回归：E2E 10/10、P0 24/24、P1 14/14、P2 27/27 全过；前后端构建 0 错误，
     新组件与单据页经 Vite dev server 转换无错误。
+- **变更内容可见闭环**（`/tmp/probe-changes.mjs`，7 项全过）：
+  - 提案发起后审批期间业务数据**不变**（amount 仍原值）；变更对比 `changedCount=2`、
+    `amount 1500→9999.99 changed=true`、`hasBaseline=true`；
+  - viewer 视角 remark 前后值均 `***`（脱敏生效）；
+  - 两级审批通过后提案**回写生效**（amount=9999.99、remark 更新）；
+  - 审批期间直接改库 → 漂移字段精确为 `["amount"]`（系统列 updated_at 已排除）。
+  - 死锁修复验证：基线捕获（事务前）与回写（提交后）均不再触发 `KnexTimeoutError`；
+    P0 假模块（无 meta）基线捕获失败优雅降级、不影响流转。
+  - 回归：E2E 10/10、P0 24/24、P1 14/14、P2 27/27 全过（回写不破坏既有断言）；
+    前后端构建 0 错误，ChangeDiff 等组件经 Vite 转换无错误。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
 > 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。

@@ -71,6 +71,11 @@
           <span class="font-bold">事由：</span>{{ panorama.reason }}
         </div>
 
+        <!-- 变更内容对比 (修改前→修改后) -->
+        <div class="border-t border-outline-variant/20 pt-4">
+          <ChangeDiff :businessNo="selectedBizNo" :role="activeRole" />
+        </div>
+
         <!-- 审批链时间线 -->
         <div v-if="panorama" class="relative border-l-2 border-outline-variant/30 pl-5 ml-2 space-y-5 py-1">
           <div v-for="node in panorama.nodes" :key="node.id" class="relative">
@@ -165,6 +170,7 @@ import { workflowApi } from '../../api/workflow';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState, workflowUserToRoleMap } from '../../store/app';
 import { getRoleLabel, getUserLabel } from '../../config/identity';
+import ChangeDiff from './ChangeDiff.vue';
 
 const props = defineProps({
   moduleId: { type: String, required: true },

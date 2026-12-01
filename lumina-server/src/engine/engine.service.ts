@@ -582,6 +582,73 @@ export class EngineService {
   /**
    * 事务级联物理删除主记录及其从表/关联记录
    */
+  /**
+   * 变更内容对比 (供审批人查看「修改前 → 修改后」)。
+   * baseline = 提交审批时的业务快照；payload = 提案值。
+   * 按角色 READ 位脱敏，标签取自元数据，并检测审批期间的数据漂移 (drift)。
+   */
+  async getChangeSet(moduleId: string, recordId: any, baseline: any, payload: any, roleCode: string) {
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta || !meta.mainTable) {
+      throw new NotFoundException(`模块或主表不存在: ${moduleId}`);
+    }
+    const tableName = meta.mainTable.tableName;
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    const liveRow = (recordId !== undefined && recordId !== null)
+      ? await this.knex(tableName).where('id', recordId).first()
+      : null;
+    const base = baseline || {};
+    const prop = payload || {};
+
+    // 系统维护列不参与业务变更对比 (与前端表单 SYSTEM_COLUMNS 口径一致)
+    const systemColumns = ['id', 'created_at', 'updated_at'];
+    const fields = meta.mainTable.fields
+      .filter((f: any) => !systemColumns.includes(f.columnName))
+      .map((f: any) => {
+        const col = f.columnName;
+        const readable = this.permissionsService.hasReadPermission(roleCode, tableName, col, permMap);
+        const hasProp = Object.prototype.hasOwnProperty.call(prop, col);
+        const beforeRaw = base[col];
+        const afterRaw = hasProp ? prop[col] : beforeRaw;
+        const changed = readable && hasProp && !this.valuesEqual(beforeRaw, afterRaw);
+        const drifted = readable && hasProp && !!liveRow && !this.valuesEqual(liveRow[col], prop[col]);
+        return {
+          columnName: col,
+          label: f.label || col,
+          dataType: f.dataType,
+          before: readable ? this.displayValue(beforeRaw) : '***',
+          after: readable ? this.displayValue(afterRaw) : '***',
+          changed,
+          drifted,
+          masked: !readable,
+          proposed: hasProp,
+        };
+      });
+
+    return {
+      moduleId,
+      targetEntity: tableName,
+      targetRecordId: recordId ?? null,
+      hasBaseline: !!baseline,
+      changedCount: fields.filter((f: any) => f.changed).length,
+      driftFields: fields.filter((f: any) => f.drifted).map((f: any) => f.columnName),
+      fields,
+    };
+  }
+
+  /** 宽松相等 (兼容数字/字符串/null 表示差异) */
+  private valuesEqual(a: any, b: any): boolean {
+    if (a === b) return true;
+    if (a === null || a === undefined || b === null || b === undefined) {
+      return (a ?? null) === (b ?? null);
+    }
+    return String(a) === String(b);
+  }
+
+  private displayValue(v: any): any {
+    return (v === null || v === undefined) ? '' : v;
+  }
+
   async deleteModuleRecord(moduleId: string, id: number | string) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {

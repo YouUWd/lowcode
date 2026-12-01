@@ -35,6 +35,7 @@
             :recordId="editingRecordId"
             :activeRole="appState.currentUserRole"
             @save-success="handleSaveSuccess"
+            @submit-approval="handleSubmitApproval"
             @cancel="backToList"
           />
           <RecordApprovalPanel
@@ -56,6 +57,7 @@ import DynamicForm from '../../components/lowcode/DynamicForm.vue';
 import RecordApprovalPanel from '../../components/workflow/RecordApprovalPanel.vue';
 import { modulesState, fetchModules } from '../../store/modules';
 import { appState } from '../../store/app';
+import { workflowApi } from '../../api/workflow';
 
 // 默认模块不再写死：加载模块列表后自动选中第一个模块 (当前种子数据即 Order)
 const selectedModuleId = ref('');
@@ -89,6 +91,30 @@ const handleSaveSuccess = () => {
 
 const handleDeleteSuccess = () => {
   editingRecordId.value = null;
+};
+
+// 提交变更审批：以当前工作流身份发起 UPDATE 流程，提案值不落库，审批通过后由引擎回写
+const handleSubmitApproval = async ({ mainTable, recordId, payload }) => {
+  const reason = window.prompt('请输入变更事由（提交后进入审批，通过后才写入业务表）：', '业务数据变更申请');
+  if (reason === null) return; // 取消
+  const submitterId = appState.simulationMode === 'user'
+    ? appState.currentWorkflowUser
+    : appState.currentWorkflowRole;
+  try {
+    await workflowApi.startProcess({
+      moduleId: selectedModuleId.value,
+      targetEntity: mainTable,
+      targetRecordId: String(recordId),
+      actionType: 'UPDATE',
+      reason: reason || '业务数据变更申请',
+      payload,
+      submitterId
+    });
+    alert('变更已提交审批，审批通过后将自动写入业务表。');
+    appState.refreshTrigger++; // 刷新右侧审批面板，展示新实例与变更对比
+  } catch (e) {
+    alert(e.response?.data?.message || e.message);
+  }
 };
 
 const backToList = () => {

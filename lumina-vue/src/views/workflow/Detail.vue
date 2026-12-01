@@ -88,6 +88,11 @@
 
           <!-- Right: Task Dispatcher -->
           <div class="col-span-5 space-y-6">
+            <!-- 变更内容 (修改前→修改后)，审批人先看清改了什么再办理 -->
+            <div v-if="currentBizNo" class="bg-white border border-slate-200/80 rounded-[1.5rem] p-5 shadow-sm">
+              <ChangeDiff :businessNo="currentBizNo" :role="currentUserRole" />
+            </div>
+
             <h4 class="text-xs font-black text-on-surface uppercase tracking-widest font-headline flex items-center gap-2 text-on-surface">
               <ClipboardList class="w-4 h-4" /> 任务调度台
             </h4>
@@ -181,6 +186,7 @@ import {
   XCircle
 } from 'lucide-vue-next';
 import { getRoleLabel, getUserLabel } from '../../config/identity';
+import ChangeDiff from '../../components/workflow/ChangeDiff.vue';
 
 const route = useRoute();
 const router = useRouter();

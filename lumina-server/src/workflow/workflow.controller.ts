@@ -1,4 +1,4 @@
-import { Controller, Post, Put, Body, Get, Param, Query } from '@nestjs/common';
+import { Controller, Post, Put, Body, Get, Param, Query, Headers } from '@nestjs/common';
 import { WorkflowService, WorkflowStartPayload, WorkflowTaskPayload, WorkflowConfigPayload } from './workflow.service';
 
 @Controller('workflow')
@@ -21,6 +21,15 @@ export class WorkflowController {
   @Get('panorama/:businessNo')
   async getPanorama(@Param('businessNo') businessNo: string) {
     return this.workflowService.getWorkflowPanorama(businessNo);
+  }
+
+  /** 变更内容对比 (修改前→修改后)，按 X-Role 脱敏 */
+  @Get('changes/:businessNo')
+  async getChanges(
+    @Param('businessNo') businessNo: string,
+    @Headers('x-role') role?: string,
+  ) {
+    return this.workflowService.getChangeSet(businessNo, role || 'viewer');
   }
 
   /** 流程实例列表；支持按模块/目标单据过滤 (数据中心单据页内嵌审批链使用) */

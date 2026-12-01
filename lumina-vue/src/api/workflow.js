@@ -23,6 +23,15 @@ export const workflowApi = {
   },
 
   /**
+   * 变更内容对比 (修改前→修改后)，按角色脱敏
+   */
+  getChanges(businessNo, roleCode) {
+    return client.get(`/workflow/changes/${businessNo}`, {
+      headers: { 'X-Role': roleCode }
+    });
+  },
+
+  /**
    * 发起审批流程
    */
   startProcess(payload) {

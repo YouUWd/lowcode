@@ -326,6 +326,7 @@ CREATE TABLE IF NOT EXISTS sys_approval_instance (
     action_type VARCHAR(50) DEFAULT 'CUSTOM',
     reason VARCHAR(500) DEFAULT NULL,
     payload TEXT DEFAULT NULL,
+    baseline TEXT DEFAULT NULL,
     macro_status INTEGER DEFAULT 1,
     submitter_id VARCHAR(50) NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
