@@ -183,7 +183,7 @@
                 :checked="isRelationChecked(rel.rightTable, opt.id)"
                 @change="toggleRelation(rel.rightTable, opt)"
               />
-              <span>{{ opt.label ?? opt[rel.displayField || 'name'] }}</span>
+              <span>{{ opt[rel.displayField || 'name'] }}</span>
             </label>
           </template>
         </div>

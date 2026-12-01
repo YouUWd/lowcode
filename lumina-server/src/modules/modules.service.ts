@@ -194,9 +194,9 @@ export class ModulesService {
                 leftJoinColumn: leftRel.left,
                 rightJoinColumn: rightRel.left,
                 junctionId: junctionMeta.id,
-                // 平台解析的显示字段：右表候选项标签 / 中间表外键显示名
-                displayField: pickDisplayField(rightFields),
-                leftDisplayField: pickDisplayField(mainTableFields)
+                // 平台解析的显示字段：前端据此从真实数据行读取候选项/关联标签，
+                // 不在数据里掺合成字段，也不硬编码列名。
+                displayField: pickDisplayField(rightFields)
               });
           }
         }
@@ -207,8 +207,8 @@ export class ModulesService {
     // 不再自行推断「哪个子表是中间表 / 是否可编辑 / 抽屉该显示哪些列」：
     // - isJunction/junctionFor：标识中间表及其所属关系；
     // - editable=false：写入统一走关系 (引擎保存时全删全插)，表单不渲染编辑网格；
-    // - detailFields=全部字段：明细抽屉完整罗列原始关联行 (含外键)，
-    //   引擎查询时另行附加外键显示名 (<fk>_label)。
+    // - detailFields=全部字段：明细抽屉完整罗列真实关联行 (含外键)。
+    // 查询始终返回表的真实数据结构 (配置列 + 权限脱敏)，不附加合成字段。
     for (const rel of relations) {
       const junctionSub = subTables.find(s => s.tableName === rel.junctionTable);
       if (junctionSub) {

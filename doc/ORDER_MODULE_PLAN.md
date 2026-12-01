@@ -109,11 +109,11 @@ erDiagram
 
 | 端点 | 用途 | 本次变化 |
 |---|---|---|
-| `GET /api/module/:id/meta` | 模块结构 | 字段新增 `required`；关系新增 `rightTableLabel/displayField/leftDisplayField`；子表新增语义标志 `isJunction/junctionFor/editable/detailFields`（平台标注，前端通用渲染，见 §3.2） |
-| `POST /api/module/:id/query` | 列表/详情（X-Role 鉴权，嵌套返回） | N:M 中间表明细行按关系配置附加外键显示名 `<fk>_label`（按引用字段 READ 位脱敏），返回完整可读数据 |
+| `GET /api/module/:id/meta` | 模块结构 | 字段新增 `required`；关系新增 `rightTableLabel/displayField`；子表新增语义标志 `isJunction/junctionFor/editable/detailFields`（平台标注，前端通用渲染，见 §3.2） |
+| `POST /api/module/:id/query` | 列表/详情（X-Role 鉴权，嵌套返回） | 始终返回表的**真实数据结构**（配置列全集 + 按 READ 位脱敏），不附加任何合成字段 |
 | `POST /api/module/:id/save` | 级联保存 | 不变；前端载荷改为权限感知构建 |
 | `DELETE /api/module/:id/:id` | 级联删除 | 不变 |
-| `GET /api/module/:id/relation/:rightTable/options` | **新增**：N:M 右表候选项全集（按角色脱敏） | 每项附平台解析的 `label`（取自 `displayField`），前端不再硬编码列名 |
+| `GET /api/module/:id/relation/:rightTable/options` | **新增**：N:M 右表候选项全集（按角色脱敏） | 返回真实数据行；前端按元数据 `displayField` 读取显示列，不硬编码列名 |
 | `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
 | `/api/workflow/*` | 审批流 | 不变 |
 
@@ -136,24 +136,23 @@ erDiagram
 ### 3.2 后端（最小配套）
 
 - `modules.service.ts`：字段 DTO 暴露 `required`；关系 DTO 暴露 `rightTableLabel`。
-- **平台职责收口：按配置返回必要的完整数据**（订单标签表明细抽屉修复的最终形态）。
+- **平台职责收口：语义配置化 + 忠实返回真实数据结构**（订单标签表明细抽屉修复的最终形态）。
   起因是抽屉按命名约定过滤 `id/*_id/时间戳` 后中间表一列不剩、看似无数据；
-  按用户要求保留抽屉后，进一步把「语义判断 + 数据补全」从前端收回平台层，
-  前端只做通用渲染，不再硬编码列名或推断表角色：
+  按用户要求保留抽屉，并把「语义判断」从前端收回平台层；同时明确**数据契约边界**：
+  查询只返回表的真实结构，不掺合成字段（曾尝试附加 `<fk>_label` 显示名，
+  因污染真实数据结构已移除）：
   1. **元数据语义标注**（`modules.service.getModuleMeta`）：子表 DTO 新增
      `isJunction/junctionFor/editable/detailFields`——普通 1:N 子表 `editable=true`、
      `detailFields=业务列`；N:M 中间表 `editable=false`、`detailFields=全部字段`。
-     关系 DTO 新增 `displayField/leftDisplayField`（平台约定：第一个 STRING 型
-     业务列，无则回退 id），供候选项标签与外键显示名统一使用。
-  2. **查询返回完整数据**（`engine.service`）：列表/详情模式加载中间表明细时，
-     按关系配置批量解析左右外键的引用显示名，附加 `<fk>_label`
-     （如 `tag_id_label: "VIP"`、`order_id_label: "20240101001"`），
-     按引用字段 READ 位脱敏；候选项接口每项附平台解析的 `label`。
-  3. **前端通用渲染**：`DynamicForm.editableSubTables` 改由平台 `editable` 标志
-     驱动（不再自行推断中间表）；候选项/标签列显示 `opt.label`、`tag[rel.displayField]`；
-     `DynamicTable` 抽屉列由 `sub.detailFields` 决定，单元格优先展示 `<列>_label`
-     语义标签（原始值次级 `#id`），中间表抽屉头标注「N:M 中间表 · 只读」。
-     写入仍统一走关系多选，避免对中间表双重写入。
+     关系 DTO 新增 `displayField`（平台约定：第一个 STRING 型业务列，无则回退 id），
+     前端据此从**真实数据行**读取候选项/关联标签。
+  2. **查询忠实返回真实数据**（`engine.service`）：列表/详情/候选项均返回配置列全集，
+     按角色 READ 位脱敏（无权限列显示 `***`），不附加 `_label`/`label` 等合成字段。
+     中间表明细即 `id/order_id/tag_id` 真实关联行，抽屉完整罗列。
+  3. **前端通用渲染**：`DynamicForm.editableSubTables` 由平台 `editable` 标志驱动
+     （不再自行推断中间表）；候选项/标签列显示 `opt[rel.displayField]`、`tag[rel.displayField]`；
+     `DynamicTable` 抽屉列由 `sub.detailFields` 决定，单元格直接渲染真实列值，
+     中间表抽屉头标注「N:M 中间表 · 只读」。写入仍统一走关系多选，避免对中间表双重写入。
 - `engine.service.ts` / `engine.controller.ts`：新增 `getRelationOptions`
   （`GET /module/:id/relation/:rightTable/options`，按角色列权限脱敏，上限 200 条）。
 - `database.service.ts`：新增两个幂等迁移，保证**存量库**与新建库行为一致：
@@ -175,8 +174,8 @@ erDiagram
 | `views/workflow/Detail.vue` | 删除死代码 `simulatorRoles`；角色/人员文案改用 identity 查找（F6、F9） |
 | `views/workflow/components/FlowNodes.vue` | 短码/文案改用 identity 查找 |
 | `views/data/index.vue` | 默认模块改为模块列表首项，空态守护（F2） |
-| `components/lowcode/DynamicForm.vue` | 必填改 `field.required`；textarea 用通用长文本命名约定；候选项走新接口（F3）；保存载荷权限感知构建 + 必填校验 + 数值归一化（F4）；子行权限位按“行是否有 id”判定（F5）；只读角色禁止提交；分组标题用元数据中文标签；`editableSubTables` 由平台 `editable` 标志驱动（中间表不渲染网格/不校验/不提交，写入走标签多选）；候选项显示平台解析的 `opt.label` |
-| `components/lowcode/DynamicTable.vue` | 金额/日期按 `dataType` 渲染；状态徽标进入主列表；修复 `require()`→ESM import；切换模块重置排序；关联列头用 `rightTableLabel`（F8）；关联标签用 `rel.displayField`；抽屉列由平台 `detailFields` 决定（兼容旧元数据回退），单元格优先展示平台附加的 `<列>_label` 显示名，中间表抽屉标注「N:M 中间表 · 只读」 |
+| `components/lowcode/DynamicForm.vue` | 必填改 `field.required`；textarea 用通用长文本命名约定；候选项走新接口（F3）；保存载荷权限感知构建 + 必填校验 + 数值归一化（F4）；子行权限位按“行是否有 id”判定（F5）；只读角色禁止提交；分组标题用元数据中文标签；`editableSubTables` 由平台 `editable` 标志驱动（中间表不渲染网格/不校验/不提交，写入走标签多选）；候选项按 `rel.displayField` 读取真实列显示 |
+| `components/lowcode/DynamicTable.vue` | 金额/日期按 `dataType` 渲染；状态徽标进入主列表；修复 `require()`→ESM import；切换模块重置排序；关联列头用 `rightTableLabel`（F8）；关联标签用 `rel.displayField`；抽屉列由平台 `detailFields` 决定（兼容旧元数据回退），单元格直接渲染真实列值，中间表抽屉标注「N:M 中间表 · 只读」 |
 | `views/workflow/index.vue` | “发起新申请”改为元数据驱动对话框（模块/记录/动作/事由），移除假分页（F7、F9） |
 | `views/modules/Config.vue`、`components/AggregationSetup.vue` | HR 示例占位文案改为 Order 语境 |
 | `views/modules/Permissions.vue` | 删除未使用的硬编码角色列表 |

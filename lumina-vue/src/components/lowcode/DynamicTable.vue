@@ -265,12 +265,7 @@
                   </span>
                 </template>
                 <template v-else>
-                  <!-- 平台附加的外键显示名 (<列名>_label)：优先展示语义标签，原始值次级展示 -->
-                  <span v-if="item[f.columnName + '_label'] !== undefined && item[f.columnName + '_label'] !== null && item[f.columnName + '_label'] !== '***'" class="inline-flex items-center gap-1.5">
-                    <span class="font-semibold text-on-surface">{{ item[f.columnName + '_label'] }}</span>
-                    <span class="font-mono text-[10px] text-outline">#{{ item[f.columnName] }}</span>
-                  </span>
-                  <span v-else>{{ item[f.columnName] !== null && item[f.columnName] !== undefined ? item[f.columnName] : '-' }}</span>
+                  {{ item[f.columnName] !== null && item[f.columnName] !== undefined ? item[f.columnName] : '-' }}
                 </template>
               </td>
             </tr>
