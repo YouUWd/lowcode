@@ -2,10 +2,10 @@ import client from './client';
 
 export const workflowApi = {
   /**
-   * 获取所有流程实例
+   * 获取流程实例列表 (可按 moduleId/targetEntity/targetRecordId 过滤到具体单据)
    */
-  getInstances() {
-    return client.get('/workflow/instances');
+  getInstances(params) {
+    return client.get('/workflow/instances', { params });
   },
 
   /**

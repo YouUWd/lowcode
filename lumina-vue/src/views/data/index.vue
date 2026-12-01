@@ -19,7 +19,7 @@
         {{ modulesList.length === 0 ? '正在加载模块列表，或暂无可用模块...' : '请选择模块' }}
       </div>
 
-      <!-- Form Mode (inline, no modal) -->
+      <!-- Record Mode: 单据信息与审批链同页展示 (业务不脱钩)，整体与列表页同风格通栏卡片 -->
       <div v-else class="space-y-4">
         <button 
           @click="backToList"
@@ -28,13 +28,21 @@
           <ArrowLeft class="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
           返回列表
         </button>
-        <DynamicForm 
-          :moduleId="selectedModuleId"
-          :recordId="editingRecordId"
-          :activeRole="appState.currentUserRole"
-          @save-success="handleSaveSuccess"
-          @cancel="backToList"
-        />
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+          <DynamicForm 
+            class="xl:col-span-2"
+            :moduleId="selectedModuleId"
+            :recordId="editingRecordId"
+            :activeRole="appState.currentUserRole"
+            @save-success="handleSaveSuccess"
+            @cancel="backToList"
+          />
+          <RecordApprovalPanel
+            :moduleId="selectedModuleId"
+            :recordId="editingRecordId"
+            :activeRole="appState.currentUserRole"
+          />
+        </div>
       </div>
     </div>
   </div>
@@ -45,6 +53,7 @@ import { ref, onMounted } from 'vue';
 import { Database, ArrowLeft } from 'lucide-vue-next';
 import DynamicTable from '../../components/lowcode/DynamicTable.vue';
 import DynamicForm from '../../components/lowcode/DynamicForm.vue';
+import RecordApprovalPanel from '../../components/workflow/RecordApprovalPanel.vue';
 import { modulesState, fetchModules } from '../../store/modules';
 import { appState } from '../../store/app';
 

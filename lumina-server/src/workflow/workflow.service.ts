@@ -561,8 +561,14 @@ export class WorkflowService {
   /**
    * 获取系统中所有的流程实例 (用于管理列表)
    */
-  async findAllInstances() {
-    const instances = await this.configDb('sys_approval_instance').orderBy('created_at', 'desc');
+  async findAllInstances(filters: { moduleId?: string; targetEntity?: string; targetRecordId?: string } = {}) {
+    let query = this.configDb('sys_approval_instance');
+    if (filters.moduleId) query = query.where('module_id', filters.moduleId);
+    if (filters.targetEntity) query = query.where('target_entity', filters.targetEntity);
+    if (filters.targetRecordId !== undefined && filters.targetRecordId !== null && filters.targetRecordId !== '') {
+      query = query.where('target_record_id', String(filters.targetRecordId));
+    }
+    const instances = await query.orderBy('created_at', 'desc');
     const results: any[] = [];
 
     for (const inst of instances) {
@@ -578,7 +584,9 @@ export class WorkflowService {
 
       results.push({
         businessNo: inst.business_no,
+        moduleId: inst.module_id,
         targetEntity: inst.target_entity,
+        targetRecordId: inst.target_record_id,
         macroStatus: inst.macro_status,
         activeNodes: activeNodes,
         title: inst.title,

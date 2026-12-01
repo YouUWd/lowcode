@@ -1,4 +1,4 @@
-import { Controller, Post, Put, Body, Get, Param } from '@nestjs/common';
+import { Controller, Post, Put, Body, Get, Param, Query } from '@nestjs/common';
 import { WorkflowService, WorkflowStartPayload, WorkflowTaskPayload, WorkflowConfigPayload } from './workflow.service';
 
 @Controller('workflow')
@@ -23,9 +23,14 @@ export class WorkflowController {
     return this.workflowService.getWorkflowPanorama(businessNo);
   }
 
+  /** 流程实例列表；支持按模块/目标单据过滤 (数据中心单据页内嵌审批链使用) */
   @Get('instances')
-  async getAllInstances() {
-    return this.workflowService.findAllInstances();
+  async getAllInstances(
+    @Query('moduleId') moduleId?: string,
+    @Query('targetEntity') targetEntity?: string,
+    @Query('targetRecordId') targetRecordId?: string,
+  ) {
+    return this.workflowService.findAllInstances({ moduleId, targetEntity, targetRecordId });
   }
 
   @Get('tasks/:businessNo')

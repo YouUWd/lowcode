@@ -115,7 +115,7 @@ erDiagram
 | `DELETE /api/module/:id/:id` | 级联删除 | 不变 |
 | `GET /api/module/:id/relation/:rightTable/options` | **新增**：N:M 右表候选项全集（按角色脱敏） | 返回真实数据行；前端按元数据 `displayField` 读取显示列，不硬编码列名 |
 | `GET /api/admin/permission/:moduleId/:roleCode` | 表单可写性掩码 | 不变 |
-| `/api/workflow/*` | 审批流 | P0 落地：`config` GET/PUT、panorama DTO、任务鉴权；P2：发起人/审批人注册表校验（见 §3.6 / §3.8） |
+| `/api/workflow/*` | 审批流 | P0 落地：`config` GET/PUT、panorama DTO、任务鉴权；P2：发起人/审批人注册表校验；`GET /instances` 支持 `moduleId/targetEntity/targetRecordId` 过滤到具体单据（见 §3.6 / §3.8 / §3.9） |
 | `GET /api/identity/users` / `roles` / `directory` | **P2 新增**：用户注册表名录 | 原始结构返回（无包装）；前端初始化加载，展示元数据按 code 叠加（见 §3.8） |
 
 ---
@@ -330,6 +330,25 @@ erDiagram
   自定义角色/人员也能正确显示；Header 头像优先 `avatarText`；设计器默认模板节点名通用化
   （审批节点 1/2，不再绑定 Order 业务文案）。
 
+### 3.9 单据页风格统一 + 审批链同页展示（已执行）
+
+**问题**：① 数据中心单据（编辑/新建）页是一个窄居中带框卡片（`max-w-4xl mx-auto`），与通栏列表页风格不一致；
+② 审批链只在独立的审批中心展示，与具体单据脱钩。
+
+**风格统一**
+- `DynamicForm` 外壳去掉 `max-w-4xl mx-auto` 窄居中限制，改为 `w-full`，卡片表面处理与列表页完全一致。
+- 单据页重构为通栏双栏布局（`xl:grid-cols-3`）：左侧 2/3 单据信息，右侧 1/3 审批流程面板；窄屏自动堆叠。
+
+**审批链同页（业务不脱钩）**
+- 后端 `GET /api/workflow/instances` 增加 `moduleId/targetEntity/targetRecordId` 查询过滤，
+  DTO 补充 `moduleId/targetRecordId`；无参调用保持兼容（审批中心列表不受影响）。
+- 新增 `components/workflow/RecordApprovalPanel.vue`，按当前单据加载审批链：
+  - 无实例 → 就地发起审批（动作类型 + 事由；载荷为当前记录快照剔除脱敏值，与审批中心发起一致）；
+  - 有实例 → 审批链时间线（节点/并行分支、状态、审批人名录取自 identity、或签/会签），
+    多实例可切换；待办任务按当前工作流身份判定办理权限（与审批中心 Detail 同一规则），可就地同意/驳回；
+  - 「查看完整流程」跳转审批中心控制台；身份切换（refreshTrigger）自动刷新。
+- 新建单据未保存时提示「保存单据后即可发起审批」。
+
 ---
 
 ## 4. 验证（已执行）
@@ -375,6 +394,12 @@ erDiagram
     自动建表补种子（6 人）、角色名同步为最新，既有审批实例全部保留；
     全流程后名录仍 6/6（幂等，无重复种子）。
   - 回归：E2E 10/10、P0 24/24、P1 14/14 全过（桥接常量删除后行为不变）。
+- **单据页审批链同页**（`/tmp/probe-panel.mjs`，7 项全过）：
+  - 初始按单据过滤实例为空；单据详情快照可取（7 字段）；以快照载荷就地发起成功；
+  - 过滤精确命中该单据（DTO 含 `moduleId/targetRecordId`），其他单据不受影响；
+  - 就地办理两级审批后过滤实例 `macroStatus=99`；无参实例列表保持兼容。
+  - 回归：E2E 10/10、P0 24/24、P1 14/14、P2 27/27 全过；前后端构建 0 错误，
+    新组件与单据页经 Vite dev server 转换无错误。
 
 > 本地重建演示数据：`DB_REBUILD_ON_START=true npm run start:dev`（会删除两份库文件，谨慎使用）。
 > 开发联调：`lumina-server` 先启动（3001），`lumina-vue` 执行 `npm run dev`（5173，`/api` 自动代理）。
