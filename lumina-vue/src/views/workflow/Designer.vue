@@ -77,12 +77,12 @@
                         <button @click="node.type = 'user_task'" 
                                 class="px-2.5 py-1 rounded-lg text-[9px] font-black tracking-wide transition-all flex items-center gap-1.5 cursor-pointer"
                                 :class="node.type === 'user_task' ? 'bg-white text-primary shadow-sm' : 'text-slate-500 hover:text-slate-700'">
-                          <User class="w-3 h-3" /> 单级审批
+                          <User class="w-3 h-3" /> 普通审批
                         </button>
                         <button @click="node.type = 'parallel_group'" 
                                 class="px-2.5 py-1 rounded-lg text-[9px] font-black tracking-wide transition-all flex items-center gap-1.5 cursor-pointer"
                                 :class="node.type === 'parallel_group' ? 'bg-white text-violet-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'">
-                          <GitBranch class="w-3 h-3" /> 并联审批
+                          <GitBranch class="w-3 h-3" /> 并行审批
                         </button>
                       </div>
                     </div>
