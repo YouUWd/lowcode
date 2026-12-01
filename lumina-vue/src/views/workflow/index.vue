@@ -118,23 +118,23 @@ watch(() => appState.currentView, (newVal) => {
   }
 });
 
-watch([() => appState.currentUserRole, () => appState.currentUser, () => appState.simulationMode], () => {
+watch([() => appState.currentWorkflowRole, () => appState.currentWorkflowUser, () => appState.simulationMode], () => {
   fetchList();
 });
 
 const mockSubmitNew = async () => {
-  const currentUserRole = appState.simulationMode === 'role' ? appState.currentUserRole : 'admin';
-  const currentUser = appState.simulationMode === 'user' ? appState.currentUser : 'admin_sys';
-  const submitterId = appState.simulationMode === 'user' ? currentUser : currentUserRole;
+  const submitterId = appState.simulationMode === 'user'
+    ? appState.currentWorkflowUser
+    : appState.currentWorkflowRole;
 
   try {
     await workflowApi.startProcess({ 
-      moduleId: 'MOD-SCORE-DETAIL', 
-      targetEntity: 'score', 
-      targetRecordId: '1', 
-      actionType: 'UPDATE', 
-      reason: '手工录入错误', 
-      payload: { score: 99 }, 
+      moduleId: 'Order',
+      targetEntity: 'orders',
+      targetRecordId: '1',
+      actionType: 'UPDATE',
+      reason: '订单信息调整',
+      payload: { order_no: '20240101001' },
       submitterId
     });
     fetchList();

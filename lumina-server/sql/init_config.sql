@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS field_permission (
 
 -- 导入模块元数据
 INSERT INTO module_meta (id, name, description) VALUES
-('order', '订单模块', '包含订单主表、订单明细从表及标签多对多关联的演示模块');
+('Order', '订单模块', '包含订单主表、订单明细从表及标签多对多关联的演示模块');
 
 -- 导入默认数据源 (指向 business.db)
 INSERT INTO datasource_meta (id, name, db_type, host, port, schema_name, username, password_enc) VALUES
@@ -125,11 +125,11 @@ INSERT INTO table_meta (id, datasource_id, table_name, display_name, primary_col
 
 -- 绑定模块表
 INSERT INTO module_table_meta (module_id, table_meta_id, sort_order) VALUES
-('order', 1, 1),
-('order', 2, 2),
-('order', 3, 3),
-('order', 4, 4),
-('order', 5, 5);
+('Order', 1, 1),
+('Order', 2, 2),
+('Order', 3, 3),
+('Order', 4, 4),
+('Order', 5, 5);
 
 -- 导入字段元数据
 -- orders
@@ -307,6 +307,5 @@ CREATE INDEX IF NOT EXISTS idx_sys_approval_log_business ON sys_approval_log(bus
 INSERT INTO sys_approval_chain_config 
 (id, module_id, up_id, next_id, node_name, node_type, role_target, parallel_branches, re_approval_strategy)
 VALUES 
-(1, 'MOD-SCORE-DETAIL', 0, 2, '教研组长初审', 'user_task', 'head_teacher', NULL, 'strict_reset'),
-(2, 'MOD-SCORE-DETAIL', 1, 3, '跨部门并联交接', 'parallel_group', NULL, '[{"branch_id":"b1","name":"教务处核准","role_target":"academic_admin"},{"branch_id":"b2","name":"财务处退费复核","role_target":"finance"}]', 'smart_rollback'),
-(3, 'MOD-SCORE-DETAIL', 2, 0, '校长终审', 'user_task', 'principal', NULL, 'strict_reset');
+(1, 'Order', 0, 2, '订单主管审批', 'user_task', 'order_manager', NULL, 'strict_reset'),
+(2, 'Order', 1, 0, '财务审核', 'user_task', 'finance_reviewer', NULL, 'strict_reset');

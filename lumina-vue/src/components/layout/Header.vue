@@ -49,9 +49,9 @@
           </span>
           
           <span class="text-xs font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-            {{ appState.simulationMode === 'role' 
-              ? (simulatorRoles.find(r => r.val === appState.currentUserRole)?.label || '管理员') 
-              : (simulatorUsers.find(u => u.val === appState.currentUser)?.label || '管理员') }}
+            {{ appState.simulationMode === 'role'
+              ? (activeRoles.find(r => r.val === activeRole)?.label || '管理员')
+              : (activeUsers.find(u => u.val === activeUser)?.label || '管理员') }}
           </span>
           <ChevronDown class="w-3.5 h-3.5 text-slate-400 transition-transform duration-300 ml-0.5" :class="{ 'rotate-180': showSwitcher }" />
         </button>
@@ -80,11 +80,11 @@
           <!-- Roles Grid -->
           <div v-if="appState.simulationMode === 'role'" class="flex flex-col gap-1.5">
             <button 
-              v-for="role in simulatorRoles" 
+              v-for="role in activeRoles" 
               :key="role.val" 
               @click="onSelectRole(role.val)"
               class="flex items-center justify-between w-full p-2 rounded-xl text-left border text-xs font-bold transition-all hover:bg-slate-50 cursor-pointer"
-              :class="appState.currentUserRole === role.val 
+              :class="activeRole === role.val 
                 ? 'bg-primary/5 text-primary border-primary/30 ring-1 ring-primary/10' 
                 : 'bg-white border-transparent text-slate-700'"
             >
@@ -93,7 +93,7 @@
                 <span>{{ role.label }}</span>
               </div>
               <span class="text-[9px] px-1.5 py-0.5 rounded font-mono tracking-tighter" 
-                    :class="appState.currentUserRole === role.val ? 'bg-primary/15 text-primary' : 'bg-slate-100 text-slate-400'">
+                    :class="activeRole === role.val ? 'bg-primary/15 text-primary' : 'bg-slate-100 text-slate-400'">
                 {{ role.code }}
               </span>
             </button>
@@ -102,11 +102,11 @@
           <!-- Users Grid -->
           <div v-else class="flex flex-col gap-1.5">
             <button 
-              v-for="user in simulatorUsers" 
+              v-for="user in activeUsers" 
               :key="user.val" 
               @click="onSelectUser(user.val)"
               class="flex items-center justify-between w-full p-2 rounded-xl text-left border text-xs font-bold transition-all hover:bg-slate-50 cursor-pointer"
-              :class="appState.currentUser === user.val 
+              :class="activeUser === user.val 
                 ? 'bg-primary/5 text-primary border-primary/30 ring-1 ring-primary/10' 
                 : 'bg-white border-transparent text-slate-700'"
             >
@@ -120,7 +120,7 @@
                   <div class="text-[9px] text-slate-400 font-medium leading-tight mt-0.5">{{ user.desc }}</div>
                 </div>
               </div>
-              <CheckCircle2 class="w-4 h-4 text-primary" v-if="appState.currentUser === user.val" />
+              <CheckCircle2 class="w-4 h-4 text-primary" v-if="activeUser === user.val" />
             </button>
           </div>
         </div>
@@ -135,7 +135,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, computed } from 'vue';
-import { appState, selectRole, selectUser } from '../../store/app';
+import { appState, selectRole, selectUser, selectWorkflowRole, selectWorkflowUser } from '../../store/app';
 import { modulesState } from '../../store/modules';
 import { useRouter, useRoute } from 'vue-router';
 import { 
@@ -147,11 +147,9 @@ import {
   IdCard, 
   CheckCircle2,
   UserCog,
-  GraduationCap,
-  Landmark,
+  BriefcaseBusiness,
+  ClipboardCheck,
   Wallet,
-  Shield,
-  Users,
   User,
   ShieldAlert
 } from 'lucide-vue-next';
@@ -165,40 +163,55 @@ const isWorkflow = computed(() => {
   return route.path.startsWith('/workflow');
 });
 
+const activeRole = computed(() => isWorkflow.value ? appState.currentWorkflowRole : appState.currentUserRole);
+const activeUser = computed(() => isWorkflow.value ? appState.currentWorkflowUser : appState.currentUser);
+const activeRoles = computed(() => isWorkflow.value ? workflowRoles : appRoles);
+const activeUsers = computed(() => isWorkflow.value ? workflowUsers : appUsers);
+
 // 父层级面包屑跳转
 const navigateTo = (routeName) => {
   router.push({ name: routeName });
 };
 
 const onSelectRole = (val) => {
-  selectRole(val);
+  if (isWorkflow.value) selectWorkflowRole(val);
+  else selectRole(val);
   showSwitcher.value = false;
 };
 
 const onSelectUser = (val) => {
-  selectUser(val);
+  if (isWorkflow.value) selectWorkflowUser(val);
+  else selectUser(val);
   showSwitcher.value = false;
 };
 
 const showSwitcher = ref(false);
 const dropdownRef = ref(null);
 
-const simulatorRoles = [
+const appRoles = [
   { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'head_teacher', label: '任课老师', code: 'TEA', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
-  { val: 'academic_admin', label: '教务处', code: 'EDU', icon: Landmark, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance', label: '财务处', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' },
-  { val: 'principal', label: '校长', code: 'PRN', icon: Shield, color: 'text-purple-600 bg-purple-50 border-purple-200' },
-  { val: 'hr_director', label: '人事总监', code: 'DIR', icon: Users, color: 'text-sky-600 bg-sky-50 border-sky-200' }
+  { val: 'editor', label: '订单编辑员', code: 'EDT', icon: BriefcaseBusiness, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+  { val: 'viewer', label: '订单查看员', code: 'VWR', icon: User, color: 'text-slate-600 bg-slate-50 border-slate-200' }
 ];
 
-const simulatorUsers = [
+const appUsers = [
   { val: 'admin_sys', label: '系统管理员', desc: '系统预置', icon: ShieldAlert, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'alex_zhang', label: '张老师', desc: '数学组骨干教师', icon: User, color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
-  { val: 'bella_wang', label: '王教务', desc: '教务处科长', icon: User, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'charlie_li', label: '李财务', desc: '财务专员', icon: User, color: 'text-amber-600 bg-amber-50 border-amber-200' },
-  { val: 'david_zhao', label: '赵校长', desc: '学校常务校长', icon: User, color: 'text-purple-600 bg-purple-50 border-purple-200' },
-  { val: 'emma_sun', label: '孙人事', desc: '人事招聘专家', icon: User, color: 'text-sky-600 bg-sky-50 border-sky-200' }
+  { val: 'order_editor', label: '订单编辑员', desc: '订单业务操作', icon: User, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+  { val: 'order_viewer', label: '订单查看员', desc: '订单数据查看', icon: User, color: 'text-slate-600 bg-slate-50 border-slate-200' }
+];
+
+const workflowRoles = [
+  { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-600 bg-rose-50 border-rose-200' },
+  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: BriefcaseBusiness, color: 'text-sky-600 bg-sky-50 border-sky-200' },
+  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' }
+];
+
+const workflowUsers = [
+  { val: 'admin_sys', label: '系统管理员', desc: '系统预置', icon: ShieldAlert, color: 'text-rose-600 bg-rose-50 border-rose-200' },
+  { val: 'order_operator', label: '订单经办人', desc: '提交订单申请', icon: User, color: 'text-sky-600 bg-sky-50 border-sky-200' },
+  { val: 'order_manager_user', label: '订单主管', desc: '审核订单申请', icon: User, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+  { val: 'finance_reviewer_user', label: '财务审核员', desc: '复核订单金额', icon: User, color: 'text-amber-600 bg-amber-50 border-amber-200' }
 ];
 
 const handleOutsideClick = (e) => {

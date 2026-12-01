@@ -508,57 +508,45 @@ import {
   PlusCircle, 
   Plus, 
   Flag, 
-  GraduationCap, 
-  Landmark, 
-  Wallet, 
-  Shield, 
-  Users, 
+  BriefcaseBusiness,
+  ClipboardCheck,
+  Wallet,
   ChevronDown 
 } from 'lucide-vue-next';
 
 // 1. 统一指派与模拟角色名录配置
 const rolesConfig = [
-  { val: 'head_teacher', label: '任课老师', code: 'TEA', icon: GraduationCap },
-  { val: 'academic_admin', label: '教务处', code: 'EDU', icon: Landmark },
-  { val: 'finance', label: '财务处', code: 'FIN', icon: Wallet },
-  { val: 'principal', label: '学校校长', code: 'PRN', icon: Shield },
-  { val: 'hr_director', label: '人事总监', code: 'HRD', icon: Users }
+  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: BriefcaseBusiness },
+  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: ClipboardCheck },
+  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet }
 ];
 
 // 2. 统一 Mock 用户人员名录配置
 const mockUsers = [
-  { val: 'alex_zhang', label: '张老师', code: 'TEA', icon: User, avatarText: '张' },
-  { val: 'bella_wang', label: '王教务', code: 'EDU', icon: User, avatarText: '王' },
-  { val: 'charlie_li', label: '李财务', code: 'FIN', icon: User, avatarText: '李' },
-  { val: 'david_zhao', label: '赵校长', code: 'PRN', icon: User, avatarText: '赵' },
-  { val: 'emma_sun', label: '孙人事', code: 'HRD', icon: User, avatarText: '孙' }
+  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: User, avatarText: '经' },
+  { val: 'order_manager_user', label: '订单主管', code: 'MGR', icon: User, avatarText: '主' },
+  { val: 'finance_reviewer_user', label: '财务审核员', code: 'FIN', icon: User, avatarText: '财' }
 ];
 
 // 3. 响应式序列节点定义
 const nodes = ref([
   { 
     tempId: 1, 
-    name: '环节一：合规性初审', 
+    name: '订单主管审批', 
     type: 'user_task', 
     approverType: 'role', 
-    roles: ['head_teacher'], 
-    users: ['alex_zhang'],
+    roles: ['order_manager'], 
+    users: ['order_manager_user'],
     approveMode: 'OR'
   },
   { 
     tempId: 2, 
-    name: '环节二：跨部门并联会签', 
-    type: 'parallel_group', 
-    branches: [
-      { 
-        branch_id: 'b1', name: '学术价值核查', role_target: 'academic_admin',
-        approverType: 'role', roles: ['academic_admin'], users: ['bella_wang'], approveMode: 'OR'
-      },
-      { 
-        branch_id: 'b2', name: '经费报销复核', role_target: 'finance',
-        approverType: 'role', roles: ['finance'], users: ['charlie_li'], approveMode: 'OR'
-      }
-    ]
+    name: '财务审核', 
+    type: 'user_task',
+    approverType: 'role',
+    roles: ['finance_reviewer'],
+    users: ['finance_reviewer_user'],
+    approveMode: 'OR'
   }
 ]);
 
@@ -612,10 +600,10 @@ const getFilteredUsers = () => {
 
 const ensureNodeDefaults = (node) => {
   if (!node.roles || node.roles.length === 0) {
-    node.roles = ['head_teacher'];
+    node.roles = ['order_manager'];
   }
   if (!node.users || node.users.length === 0) {
-    node.users = ['alex_zhang'];
+    node.users = ['order_manager_user'];
   }
   if (!node.approveMode) {
     node.approveMode = 'OR';
@@ -671,10 +659,10 @@ const removeUser = (node, userVal) => {
 // 6. 并联分支数据一致性初始化及 Toggle 处理器
 const ensureBranchDefaults = (branch) => {
   if (!branch.roles || branch.roles.length === 0) {
-    branch.roles = branch.role_target ? [branch.role_target] : ['finance'];
+    branch.roles = branch.role_target ? [branch.role_target] : ['finance_reviewer'];
   }
   if (!branch.users || branch.users.length === 0) {
-    branch.users = ['charlie_li'];
+    branch.users = ['finance_reviewer_user'];
   }
   if (!branch.approverType) {
     branch.approverType = 'role';
@@ -736,8 +724,8 @@ const addNodeAt = (idx) => {
     name: '新审批步骤',
     type: 'user_task',
     approverType: 'role',
-    roles: ['academic_admin'],
-    users: ['bella_wang'],
+    roles: ['order_manager'],
+    users: ['order_manager_user'],
     approveMode: 'OR'
   });
 };
@@ -752,10 +740,10 @@ const addBranch = (nodeIdx) => {
   node.branches.push({ 
     branch_id: `b${Date.now()}`, 
     name: '协作子任务', 
-    role_target: 'finance',
+    role_target: 'finance_reviewer',
     approverType: 'role',
-    roles: ['finance'],
-    users: ['charlie_li'],
+    roles: ['finance_reviewer'],
+    users: ['finance_reviewer_user'],
     approveMode: 'OR'
   });
 };
@@ -773,8 +761,8 @@ const resetNodes = () => {
       name: '环节一：申请人自评', 
       type: 'user_task', 
       approverType: 'role', 
-      roles: ['head_teacher'], 
-      users: ['alex_zhang'],
+      roles: ['order_manager'], 
+      users: ['order_manager_user'],
       approveMode: 'OR'
     }];
   }
@@ -782,7 +770,7 @@ const resetNodes = () => {
 
 const saveWorkflow = async () => {
   console.log('[Workflow] Final Sequence Payload:', JSON.parse(JSON.stringify(nodes.value)));
-  alert('审批流配置已成功发布！\n\n后端将自动解析此序列为带逻辑关系的双向链表。');
+  alert('流程设计已更新。当前设计器尚未接入流程配置保存 API；要发布到运行中的审批流程，需要先实现后端配置接口。');
 };
 
 defineExpose({

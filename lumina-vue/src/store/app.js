@@ -2,20 +2,26 @@ import { reactive, watch } from 'vue';
 
 export const userToRoleMap = {
   admin_sys: 'admin',
-  alex_zhang: 'head_teacher',
-  bella_wang: 'academic_admin',
-  charlie_li: 'finance',
-  david_zhao: 'principal',
-  emma_sun: 'hr_director'
+  order_editor: 'editor',
+  order_viewer: 'viewer'
 };
 
 export const roleToUserMap = {
   admin: 'admin_sys',
-  head_teacher: 'alex_zhang',
-  academic_admin: 'bella_wang',
-  finance: 'charlie_li',
-  principal: 'david_zhao',
-  hr_director: 'emma_sun'
+  editor: 'order_editor',
+  viewer: 'order_viewer'
+};
+
+export const workflowUserToRoleMap = {
+  order_operator: 'order_operator',
+  order_manager_user: 'order_manager',
+  finance_reviewer_user: 'finance_reviewer'
+};
+
+export const workflowRoleToUserMap = {
+  order_operator: 'order_operator',
+  order_manager: 'order_manager_user',
+  finance_reviewer: 'finance_reviewer_user'
 };
 
 export const appState = reactive({
@@ -28,6 +34,8 @@ export const appState = reactive({
   simulationMode: 'role', // 'role' | 'user'
   currentUserRole: 'admin',
   currentUser: 'admin_sys',
+  currentWorkflowRole: 'admin',
+  currentWorkflowUser: 'admin_sys',
   
   // Global event to trigger reload
   refreshTrigger: 0
@@ -58,5 +66,17 @@ export const selectRole = (roleVal) => {
 export const selectUser = (userVal) => {
   appState.currentUser = userVal;
   appState.currentUserRole = userToRoleMap[userVal] || 'admin';
+  appState.refreshTrigger++;
+};
+
+export const selectWorkflowRole = (roleVal) => {
+  appState.currentWorkflowRole = roleVal;
+  appState.currentWorkflowUser = workflowRoleToUserMap[roleVal] || 'admin_sys';
+  appState.refreshTrigger++;
+};
+
+export const selectWorkflowUser = (userVal) => {
+  appState.currentWorkflowUser = userVal;
+  appState.currentWorkflowRole = workflowUserToRoleMap[userVal] || 'admin';
   appState.refreshTrigger++;
 };

@@ -41,19 +41,15 @@ const titleText = computed(() => {
 })
 
 const roleCodeMap = {
-  head_teacher: 'TEA',
-  academic_admin: 'EDU',
-  finance: 'FIN',
-  principal: 'PRN',
-  hr_director: 'HRD'
+  order_operator: 'OPR',
+  order_manager: 'MGR',
+  finance_reviewer: 'FIN'
 };
 
 const userLabelMap = {
-  alex_zhang: '张老师',
-  bella_wang: '王教务',
-  charlie_li: '李财务',
-  david_zhao: '赵校长',
-  emma_sun: '孙人事'
+  order_operator: '订单经办人',
+  order_manager_user: '订单主管',
+  finance_reviewer_user: '财务审核员'
 };
 
 // 动态映射副标题/角色名称 (全面支持多选审批与会签或签模式)

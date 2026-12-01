@@ -160,7 +160,11 @@ import {
   workflowState as state
 } from '../../store/workflow';
 import { workflowApi } from '../../api/workflow';
-import { appState } from '../../store/app';
+import {
+  appState,
+  workflowUserToRoleMap,
+  workflowRoleToUserMap
+} from '../../store/app';
 import { 
   ClipboardCheck, 
   X, 
@@ -175,9 +179,7 @@ import {
   Lock, 
   CheckCircle2, 
   XCircle, 
-  UserCog, 
-  GraduationCap, 
-  Landmark, 
+  UserCog,
   Wallet, 
   Shield 
 } from 'lucide-vue-next';
@@ -191,37 +193,19 @@ const nodeTypes = {
   custom: markRaw(FlowNodes),
 };
 
-const userToRoleMap = {
-  admin_sys: 'admin',
-  alex_zhang: 'head_teacher',
-  bella_wang: 'academic_admin',
-  charlie_li: 'finance',
-  david_zhao: 'principal',
-  emma_sun: 'hr_director'
-};
-
-const roleToUserMap = {
-  admin: 'admin_sys',
-  head_teacher: 'alex_zhang',
-  academic_admin: 'bella_wang',
-  finance: 'charlie_li',
-  principal: 'david_zhao',
-  hr_director: 'emma_sun'
-};
-
 const currentUserRole = computed(() => {
   if (appState.simulationMode === 'role') {
-    return appState.currentUserRole;
+    return appState.currentWorkflowRole;
   } else {
-    return userToRoleMap[appState.currentUser] || 'admin';
+    return workflowUserToRoleMap[appState.currentWorkflowUser] || 'admin';
   }
 });
 
 const currentUser = computed(() => {
   if (appState.simulationMode === 'user') {
-    return appState.currentUser;
+    return appState.currentWorkflowUser;
   } else {
-    return roleToUserMap[appState.currentUserRole] || 'admin_sys';
+    return workflowRoleToUserMap[appState.currentWorkflowRole] || 'admin_sys';
   }
 });
 
@@ -229,7 +213,7 @@ watch(() => appState.refreshTrigger, () => {
   if (currentBizNo.value) fetchDetail(currentBizNo.value);
 });
 
-watch([() => appState.currentUserRole, () => appState.currentUser, () => appState.simulationMode], () => {
+watch([() => appState.currentWorkflowRole, () => appState.currentWorkflowUser, () => appState.simulationMode], () => {
   if (currentBizNo.value) fetchDetail(currentBizNo.value);
 });
 
@@ -238,10 +222,9 @@ const elements = shallowRef([]);
 
 const simulatorRoles = [
   { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-500 bg-rose-50 border-rose-200' },
-  { val: 'head_teacher', label: '任课老师', code: 'TEA', icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
-  { val: 'academic_admin', label: '教务处', code: 'EDU', icon: Landmark, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance', label: '财务处', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' },
-  { val: 'principal', label: '校长', code: 'PRN', icon: Shield, color: 'text-purple-600 bg-purple-50 border-purple-200' }
+  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: UserCog, color: 'text-sky-600 bg-sky-50 border-sky-200' },
+  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: UserCog, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' }
 ];
 
 const quickComments = [
@@ -544,48 +527,40 @@ const getTargetRoleLabel = (task) => {
     const mode = node.approveMode === 'AND' ? '会签' : '或签';
     if (type === 'user' && node.users && node.users.length) {
       const userLabels = {
-        alex_zhang: '张老师',
-        bella_wang: '王教务',
-        charlie_li: '李财务',
-        david_zhao: '赵校长',
-        emma_sun: '孙人事'
+        order_operator: '订单经办人',
+        order_manager_user: '订单主管',
+        finance_reviewer_user: '财务审核员'
       };
       return `${node.users.map(u => userLabels[u] || u).join(', ')} (${mode})`;
     }
     if (node.roles && node.roles.length) {
       const roleLabels = {
-        head_teacher: '任课老师',
-        academic_admin: '教务处',
-        finance: '财务处',
-        principal: '学校校长',
-        hr_director: '人事总监'
+        order_operator: '订单经办人',
+        order_manager: '订单主管',
+        finance_reviewer: '财务审核员'
       };
       return `${node.roles.map(r => roleLabels[r] || r).join(', ')} (${mode})`;
     }
     const roleLabels = {
-      head_teacher: '任课老师',
-      academic_admin: '教务处',
-      finance: '财务处',
-      principal: '学校校长',
-      hr_director: '人事总监'
+      order_operator: '订单经办人',
+      order_manager: '订单主管',
+      finance_reviewer: '财务审核员'
     };
     return roleLabels[node.role] || node.role || '未知';
   }
   const branches = node.branches || [];
   const branchRole = branches.find(x => x.branch_id == task.branchId || x.branch_id == task.branch_id)?.role_target || 'unknown';
   const roleLabels = {
-    head_teacher: '任课老师',
-    academic_admin: '教务处',
-    finance: '财务处',
-    principal: '学校校长',
-    hr_director: '人事总监'
+    order_operator: '订单经办人',
+    order_manager: '订单主管',
+    finance_reviewer: '财务审核员'
   };
   return roleLabels[branchRole] || branchRole;
 };
 
 const hasPermission = (task) => {
-  if (appState.simulationMode === 'role' && appState.currentUserRole === 'admin') return true;
-  if (appState.simulationMode === 'user' && appState.currentUser === 'admin_sys') return true;
+  if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
+  if (appState.simulationMode === 'user' && appState.currentWorkflowUser === 'admin_sys') return true;
   
   const node = currentDetail.value?.nodes?.find(n => n.id == task.nodeId);
   if (!node) return false;
@@ -593,17 +568,17 @@ const hasPermission = (task) => {
   if (node.type === 'user_task') {
     const approverType = node.approverType || 'role';
     if (approverType === 'user') {
-      const activeUser = appState.simulationMode === 'user' ? appState.currentUser : roleToUserMap[appState.currentUserRole];
+      const activeUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : workflowRoleToUserMap[appState.currentWorkflowRole];
       return node.users && node.users.includes(activeUser);
     } else {
-      const activeRole = appState.simulationMode === 'role' ? appState.currentUserRole : userToRoleMap[appState.currentUser];
+      const activeRole = appState.simulationMode === 'role' ? appState.currentWorkflowRole : workflowUserToRoleMap[appState.currentWorkflowUser];
       return (node.roles && node.roles.includes(activeRole)) || node.role === activeRole;
     }
   }
   
   const branches = node.branches || [];
   const branchRole = branches.find(x => x.branch_id == task.branchId || x.branch_id == task.branch_id)?.role_target || 'unknown';
-  const activeRole = appState.simulationMode === 'role' ? appState.currentUserRole : userToRoleMap[appState.currentUser];
+  const activeRole = appState.simulationMode === 'role' ? appState.currentWorkflowRole : workflowUserToRoleMap[appState.currentWorkflowUser];
   return branchRole === activeRole;
 };
 

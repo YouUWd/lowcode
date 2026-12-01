@@ -50,4 +50,4 @@ ui/
 .github/
 
 #database
-*/*.db
+**/*.db
