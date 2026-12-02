@@ -589,6 +589,15 @@ const clientGetPermissions = async (moduleId, roleCode) => {
   }
 };
 
+// 仅重载字段权限 (不重置 formData / 不重读记录)。
+// 有效角色变化时只需刷新权限：若走完整 loadMetadataAndPermissions 会先把 formData 清空 (status→null)，
+// 使 docStatus→0、inFlight→false、effectiveRole 在 approvalRole 与 activeRole 之间来回翻转，
+// 进而反复触发本 watcher 造成「表单一直刷新」死循环 (审批在途单据 + 非 admin 数据中心角色时尤为明显)。
+const reloadPermissions = async () => {
+  const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
+  if (permRes) rolePermissions.value = permRes;
+};
+
 // Load details of the single record
 const loadRecordDetails = async () => {
   try {
@@ -890,9 +899,10 @@ watch(() => props.recordId, () => {
   loadMetadataAndPermissions();
 });
 
-// 有效角色变化 (数据中心角色切换 / 进入或退出审批中编辑) → 重新加载字段权限
+// 有效角色变化 (数据中心角色切换 / 进入或退出审批中编辑) → 仅重新加载字段权限。
+// 不能走完整 loadMetadataAndPermissions：它会清空 formData 使 effectiveRole 翻转，触发本 watcher 死循环。
 watch(effectiveRole, () => {
-  loadMetadataAndPermissions();
+  reloadPermissions();
 });
 
 onMounted(() => {

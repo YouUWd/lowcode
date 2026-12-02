@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r20：操作流水以操作人分区、status 视为普通字段成行记录操作人；空字符串 "" 移除删除线（BeforeAfter.vue），见 §4.7 / §12）
+> 状态：**已实施并验证**（r21：修复切换到订单编辑员后登记单一直刷新——effectiveRole watcher 改为仅重载字段权限，消除 formData 清空引发的角色翻转死循环，见 §4.6 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -177,6 +177,9 @@ WHERE status <> -99
   表单锁定 `formLocked` 增加「在途且非当前节点可编辑人员」分支——非当前节点人员/只读角色查看在途单据仍为只读。
 - **有效角色**：审批中编辑模式下字段权限取**当前工作流角色**（`effectiveRole = approvalEditable ? currentWorkflowRole : activeRole`），
   权限加载/字段可写判定/级联保存/关联候选项/详情查询统一用 `effectiveRole`。数据中心角色与流程角色为独立模拟器。
+  **r21 死循环修复**：`watch(effectiveRole)` 改为**仅重载字段权限**（`reloadPermissions`），不再走完整 `loadMetadataAndPermissions`。
+  后者会先同步清空 `formData`（`status→null`→`docStatus 0`→`inFlight false`），使 `effectiveRole` 在 `approvalRole` 与 `activeRole` 间翻转、
+  反复触发该 watcher，造成「切换到订单编辑员后登记单一直刷新」（审批在途单据 + 非 admin 数据中心角色时 `effectiveRole` 两分支不同才会振荡；admin 两分支同为 admin 故被掩盖）。
 - **审批角色编辑权限**：`order_manager` / `finance_reviewer` 业务字段授予 **读+改+增=7**（系统/生命周期列仍只读 4），
   使功能开箱可用；`database.service.ensureApproverEditPermission` 幂等迁移 + `init_config.sql` 种子同步。
   `order_operator`（经办人）保持只读 4。
@@ -417,7 +420,16 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复，全部通过）
+
+**r21（切换到订单编辑员后登记单一直刷新——死循环修复，纯前端）**
+- 现象：数据中心角色切到「订单编辑员」(editor) 后，审批在途单据表单持续刷新。
+- 根因：`DynamicForm` `watch(effectiveRole)` 调完整 `loadMetadataAndPermissions`，其同步清空 `formData`（`status→null`）使 `docStatus→0`、`inFlight→false`、
+  `effectiveRole` 由 `approvalRole`(admin) 翻转为 `activeRole`(editor)；异步 `loadRecordDetails` 恢复 `status` 又翻回 admin，反复触发 watcher → 死循环。
+  admin 角色时 `effectiveRole` 两分支同为 admin，值不变故被掩盖；editor 等非 admin 角色两分支不同才振荡。
+- 修复：新增 `reloadPermissions`（仅取 `clientGetPermissions(moduleId, effectiveRole)` 写 `rolePermissions`，不动 `formData`/不重读记录），`watch(effectiveRole)` 改调它。
+- 前端 `npm run build` exit 0；DynamicForm dev 转换 200。
+- **Vue 响应式仿真核验**：旧逻辑（effectiveRole→完整重载）重载 41+ 次被安全阀截断（死循环复现）；新逻辑仅首次挂载 1 次完整加载 + 2 次纯权限重载，`effectiveRole` 稳定 admin，循环消除。未污染预览库。
 
 **r20（操作流水以操作人分区 + status 视为普通字段 + "" 去删除线，纯前端）**
 - `AuditLog.vue` 由按 `ref_id` 批次分组改为**按操作人分区**（`operatorId` 优先、其次操作人名、系统兜底；分区按首条变更时间升序，组内 id 升序）；
