@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r7 定稿，前后端改造完成，全量回归通过，见 §12）
+> 状态：**已实施并验证**（r8：冻结单据「变更」入口落地，前后端改造完成，全量回归通过，见 §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -118,6 +118,27 @@ WHERE status <> -99
   每次 status 变迁写入 `data_change_log`（r7，§5.2）。
 
 > 前端 DynamicTable/DynamicForm/VersionHistory 为 status 增加值→文案映射（0 草稿 / 审批中·步骤N / 99 审批完结 / -99 取消）。
+
+### 4.3 冻结单据「变更」入口（前端 r8）
+
+已归档冻结（`status=99/-99`）的单据从列表进入编辑视图后，**默认只读锁定**，表单底部提供「变更」按钮，
+复刻当前版本数据进入可编辑的变更副本，保存后生成新单据（新版本）。完全复用 §4.2 / §7 的 frozen_only 语义，无新增后端入口。
+
+| 阶段 | 表单状态 | 可用动作 |
+|---|---|---|
+| 进入冻结单据 | `formLocked=true`：全字段禁用、子表/标签不可增删 | **关闭** / **变更**（仅写权角色可用） |
+| 点击「变更」 | `changeMode=true`：以当前版本数据为副本解锁编辑 | **取消变更**（丢弃副本回到只读） / **保存变更（生成新版本）** |
+| 保存变更 | 提交完整单据提案 → 后端 `beginChange` 复制新版本行 | 表单重挂载加载新在途版本（`status=1`），退出变更模式 |
+
+- **复刻数据源**：表单已加载的当前版本完整 DTO（主表 + 子表明细 + 多对多标签），点击「变更」仅解锁编辑、不重新拉取，
+  保证副本与当前版本逐字段一致。
+- **完整单据提案**：`submitApproval` 携带主表业务字段 + `editableSubTables` 明细 + `relations` 标签（flat 载荷），
+  后端 `applyProposal` 对子表/中间表整删整插 → 副本上的明细/标签编辑随提案一并提交，**保存不丢字段**。
+- **生成新单据**：保存走 `workflow/start`（`actionType=UPDATE`）→ `beginChange` 对冻结当前行复制 `version=max+1`、
+  `status=1` 并应用提案 → 新版本成为当前 → 审批 → 99。**老归档行（含其明细/标签）保持不变**。
+- **门禁**：`isFrozen = isVersioned && isEditMode && status∈{99,-99}`；`formLocked = readonly || (isFrozen && !changeMode)`。
+  纯只读角色（无可写字段）「变更」按钮禁用；审批在途（`0<status<99`）不显示「变更」，沿用「审批在途」锁定提示。
+- **取消变更**：`cancelChange` 重新加载当前版本详情，丢弃副本上的全部编辑，回到冻结只读视图。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -267,8 +288,16 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口，全部通过）
 
+**r8（冻结单据「变更」入口，前端为主、后端零改动）**
+- 前端 `npm run build` exit 0；`DynamicForm` 冻结态只读锁定 + 「变更」解锁副本 + 完整单据提案；`index.vue` 保存后重挂载。
+- **变更入口探针 15/15**（probe-change-button）：冻结 v2 发起完整单据提案（主表 amount/remark + 明细替换 + 标签替换）→
+  立即生成 v3（status=1）且主表/明细/标签全部应用 → 审批通过 v3=99 → **老版本 v2 主表/明细/标签逐项不变** →
+  版本历史 v3=当前、v2=历史。验证后已清理探针数据，恢复用户预览库（order3=v1+v2 均 99）。
+- 后端未改动，r7 全量回归（下）继续有效；frozen_only 复制新版本语义见 §4.2/§7。
+
+**r7（全量回归）**
 - 双端 `npm run build` exit 0。
 - 存量迁移实查：业务库 `sys_document_change` 移除、`data_change_log` 建立（DDL/idx_root 与 §5 一致）。
 - 全生命周期探针 **32/32**：草稿直存→发起 status=1→节点过 status=2→终审 **99** 归档→冻结再变更 v2→

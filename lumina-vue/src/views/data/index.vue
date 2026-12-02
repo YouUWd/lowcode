@@ -104,9 +104,13 @@ const handleDeleteSuccess = () => {
   editingRecordId.value = null;
 };
 
-// 提交变更审批：以当前工作流身份发起 UPDATE 流程，提案值不落库，审批通过后由引擎回写
-const handleSubmitApproval = async ({ mainTable, recordId, payload }) => {
-  const reason = window.prompt('请输入变更事由（提交后进入审批，通过后才写入业务表）：', '业务数据变更申请');
+// 提交变更审批：以当前工作流身份发起 UPDATE 流程。
+// 冻结单据「变更」(isChange)：后端 beginChange 复刻当前版本 + 应用提案 → 立即生成新版本行 (审批中)。
+const handleSubmitApproval = async ({ mainTable, recordId, payload, isChange }) => {
+  const reason = window.prompt(
+    isChange ? '请输入变更事由（将基于当前版本生成新单据并提交审批）：' : '请输入变更事由（提交后进入审批，通过后才写入业务表）：',
+    '业务数据变更申请'
+  );
   if (reason === null) return; // 取消
   const submitterId = appState.simulationMode === 'user'
     ? appState.currentWorkflowUser
@@ -121,8 +125,11 @@ const handleSubmitApproval = async ({ mainTable, recordId, payload }) => {
       payload,
       submitterId
     });
-    alert('变更已提交审批，审批通过后将自动写入业务表。');
-    appState.refreshTrigger++; // 刷新右侧审批面板，展示新实例与变更对比
+    alert(isChange
+      ? '已基于当前版本生成新单据（新版本）并提交审批，原归档版本保持不变。'
+      : '变更已提交审批，审批通过后将自动写入业务表。');
+    formKey.value++;          // 重挂载表单：加载新生成的在途版本并退出变更模式
+    appState.refreshTrigger++; // 刷新右侧审批面板与版本历史，展示新实例与变更对比
   } catch (e) {
     alert(e.response?.data?.message || e.message);
   }

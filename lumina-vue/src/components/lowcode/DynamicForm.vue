@@ -4,11 +4,13 @@
     <div class="border-b border-outline-variant/35 pb-5 mb-6 flex items-center justify-between">
       <h3 class="text-lg font-bold text-on-surface flex items-center gap-2 font-headline">
         <FileText class="text-primary w-5 h-5" />
-        <span>{{ readonly ? '查看' : (isEditMode ? '编辑' : '新建') }}{{ metaData.name || '数据' }}</span>
+        <span>{{ readonly ? '查看' : (changeMode ? '变更' : (isEditMode ? '编辑' : '新建')) }}{{ metaData.name || '数据' }}</span>
         <span v-if="readonly && version !== null" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">版本 v{{ version }}</span>
+        <span v-if="changeMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">变更副本 · 生成新版本</span>
+        <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">已归档冻结</span>
       </h3>
       <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
-        {{ readonly ? '关闭' : '取消' }}
+        {{ formLocked ? '关闭' : '取消' }}
       </button>
     </div>
 
@@ -19,6 +21,22 @@
     </div>
     
     <form v-else @submit.prevent="handleSubmit" class="space-y-8">
+      <!-- 冻结只读提示：引导点击「变更」复刻当前版本 -->
+      <div v-if="isFrozen && !changeMode" class="flex items-start gap-2.5 bg-surface-container-low border border-outline-variant/40 rounded-xl px-4 py-3">
+        <Lock class="w-4 h-4 text-outline mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          该单据已归档冻结（status={{ docStatus }}），数据只读、不可直接修改。点击下方「变更」复刻当前版本
+          <span class="font-bold">v{{ currentVersionNo }}</span> 的数据，编辑保存后将生成新单据（新版本）。
+        </p>
+      </div>
+      <!-- 变更副本提示：基于当前版本复刻，保存生成新版本 -->
+      <div v-if="changeMode" class="flex items-start gap-2.5 bg-primary/5 border border-primary/25 rounded-xl px-4 py-3">
+        <Copy class="w-4 h-4 text-primary mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          正在基于当前版本 <span class="font-bold text-primary">v{{ currentVersionNo }}</span> 创建变更副本。编辑后保存将生成新版本并提交审批，原归档版本保持不变。
+        </p>
+      </div>
+
       <!-- 1. Main Table Fields Group -->
       <div class="space-y-4">
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
@@ -106,7 +124,7 @@
             {{ sub.tableNameLabel || sub.tableName }} 明细列表 (1:N 一对多子表)
           </h4>
           <button 
-            v-if="!readonly"
+            v-if="!formLocked"
             type="button" 
             @click="addSubRow(sub.tableName)"
             class="px-3 py-1 bg-primary/10 text-primary text-xs font-bold rounded-lg hover:bg-primary/15 transition-colors flex items-center gap-1 cursor-pointer"
@@ -151,7 +169,7 @@
                   />
                 </td>
                 <td class="px-4 py-2 text-center">
-                  <button v-if="!readonly" type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
+                  <button v-if="!formLocked" type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
                     <Trash2 class="w-3.5 h-3.5" />
                   </button>
                 </td>
@@ -182,7 +200,7 @@
               <input 
                 type="checkbox"
                 class="hidden"
-                :disabled="readonly"
+                :disabled="formLocked"
                 :checked="isRelationChecked(rel.rightTable, opt.id)"
                 @change="toggleRelation(rel.rightTable, opt)"
               />
@@ -198,36 +216,86 @@
           <Link class="w-3.5 h-3.5" />
           当前角色为只读身份，无可写字段
         </span>
-        <button 
-          type="button" 
-          @click="$emit('cancel')"
-          class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
-        >
-          取消
-        </button>
-        <span v-if="isVersioned && isEditMode && !canDirectSave" class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
-          <Link class="w-3.5 h-3.5" />
-          {{ canSubmitApproval ? '单据已冻结，直接保存禁用，请提交变更审批生成新版本' : '单据审批在途，暂不可编辑或重复发起' }}
-        </span>
-        <button
-          v-if="isEditMode"
-          type="button"
-          @click="submitApproval"
-          :disabled="submitting || !hasAnyWritableField || !canSubmitApproval"
-          class="px-6 py-2.5 border border-primary/40 text-primary text-sm font-bold rounded-xl hover:bg-primary/5 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          title="将当前修改作为提案提交审批，审批通过后才写入业务表"
-        >
-          <Send class="w-4 h-4" />
-          <span>提交变更审批</span>
-        </button>
-        <button 
-          type="submit" 
-          :disabled="submitting || !hasAnyWritableField || !canDirectSave"
-          class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-        >
-          <Save class="w-4 h-4" />
-          <span>{{ isEditMode ? '验证并保存' : '确认创建' }}</span>
-        </button>
+
+        <!-- 冻结且未进入变更模式：提供「变更」入口 (复刻当前版本 → 保存生成新版本) -->
+        <template v-if="isFrozen && !changeMode">
+          <span class="text-[11px] text-outline mr-auto flex items-center gap-1">
+            <Lock class="w-3.5 h-3.5" />
+            单据已归档冻结，数据只读
+          </span>
+          <button
+            type="button"
+            @click="$emit('cancel')"
+            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
+          >
+            关闭
+          </button>
+          <button
+            type="button"
+            @click="startChange"
+            :disabled="!hasAnyWritableField"
+            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title="复刻当前版本数据创建变更副本，编辑保存后生成新版本"
+          >
+            <Copy class="w-4 h-4" />
+            <span>变更</span>
+          </button>
+        </template>
+
+        <!-- 变更模式 (编辑变更副本)：保存生成新版本并提交审批 -->
+        <template v-else-if="changeMode">
+          <button
+            type="button"
+            @click="cancelChange"
+            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
+          >
+            取消变更
+          </button>
+          <button
+            type="button"
+            @click="submitApproval"
+            :disabled="submitting || !hasAnyWritableField"
+            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title="保存变更副本，生成新版本并提交审批，原归档版本保持不变"
+          >
+            <Send class="w-4 h-4" />
+            <span>{{ submitting ? '提交中…' : '保存变更（生成新版本）' }}</span>
+          </button>
+        </template>
+
+        <!-- 常规 (草稿 / 新建) -->
+        <template v-else>
+          <button
+            type="button"
+            @click="$emit('cancel')"
+            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
+          >
+            取消
+          </button>
+          <span v-if="isVersioned && isEditMode && !canDirectSave" class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
+            <Link class="w-3.5 h-3.5" />
+            单据审批在途，暂不可编辑或重复发起
+          </span>
+          <button
+            v-if="isEditMode"
+            type="button"
+            @click="submitApproval"
+            :disabled="submitting || !hasAnyWritableField || !canSubmitApproval"
+            class="px-6 py-2.5 border border-primary/40 text-primary text-sm font-bold rounded-xl hover:bg-primary/5 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title="将当前修改作为提案提交审批，审批通过后才写入业务表"
+          >
+            <Send class="w-4 h-4" />
+            <span>提交变更审批</span>
+          </button>
+          <button
+            type="submit"
+            :disabled="submitting || !hasAnyWritableField || !canDirectSave"
+            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            <Save class="w-4 h-4" />
+            <span>{{ isEditMode ? '验证并保存' : '确认创建' }}</span>
+          </button>
+        </template>
       </div>
     </form>
   </div>
@@ -235,7 +303,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue';
-import { FileText, RotateCw, Plus, Trash2, Save, Link, Send } from 'lucide-vue-next';
+import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
 
@@ -303,6 +371,24 @@ const docStatus = computed(() => {
 const canDirectSave = computed(() => !isVersioned.value || docStatus.value === 0);
 const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 99));
 
+// ---------- 冻结单据「变更」模式 ----------
+// 已归档冻结 (99 审批完结 / -99 取消) 的单据默认只读锁定；点击「变更」复刻当前版本数据进入
+// 可编辑的变更副本，保存后提交审批生成新版本 (老归档版本保持不变)。
+const changeMode = ref(false);
+const isFrozen = computed(() =>
+  isVersioned.value && isEditMode.value && (docStatus.value === 99 || docStatus.value === -99)
+);
+// 表单整体锁定：只读查看 / 冻结且未进入变更模式
+const formLocked = computed(() => props.readonly || (isFrozen.value && !changeMode.value));
+const currentVersionNo = computed(() => formData.value[metaData.value.mainTable?.tableName]?.version ?? null);
+
+const startChange = () => { changeMode.value = true; };
+const cancelChange = async () => {
+  changeMode.value = false;
+  // 丢弃变更副本上的编辑，恢复冻结只读视图
+  await loadRecordDetails();
+};
+
 // 可编辑子表由平台元数据的 editable 标志决定 (N:M 中间表 editable=false，
 // 写入统一走 relations 多选；平台已标注语义，前端不再自行推断)。
 const editableSubTables = computed(() =>
@@ -330,7 +416,7 @@ const SYSTEM_COLUMNS = ['id', 'created_at', 'updated_at'];
 
 // Defensive UX permission validator (Unix-style mask validation)
 const isFieldWritable = (tableName, columnName, itemId = null) => {
-  if (props.readonly) return false;
+  if (formLocked.value) return false;
   // 版本化主表的系统/生命周期列由平台/审批驱动，任何角色都不可直接写
   if (isVersioned.value && tableName === metaData.value.mainTable?.tableName && VERSION_SYSTEM_COLUMNS.includes(columnName)) {
     return false;
@@ -371,6 +457,7 @@ const hasAnyWritableField = computed(() => {
 
 const loadMetadataAndPermissions = async () => {
   loadingMeta.value = true;
+  changeMode.value = false; // 切换单据/模块/角色或重载时退出变更模式
   try {
     // 1. Load lowcode metadata
     const metaRes = await dataEngineApi.getModuleMeta(props.moduleId);
@@ -624,8 +711,16 @@ const submitApproval = () => {
   const main = metaData.value.mainTable;
   if (!main) return;
   const full = buildSavePayload();
-  const payload = full[main.tableName] || {};
-  emit('submit-approval', { mainTable: main.tableName, recordId: props.recordId, payload });
+  const mainFields = { ...(full[main.tableName] || {}) };
+  delete mainFields.id; // 逻辑 id 由后端按 targetRecordId 定位，提案不携带
+  const payload = { ...mainFields };
+  // 冻结单据「变更」复刻当前版本：提案须携带完整单据 (主表 + 子表明细 + 多对多关联)，
+  // 副本上的明细/标签编辑随提案一并提交，避免保存时丢失；常规草稿提交沿用主表提案。
+  if (changeMode.value) {
+    editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
+    metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+  }
+  emit('submit-approval', { mainTable: main.tableName, recordId: props.recordId, payload, isChange: changeMode.value });
 };
 
 const handleSubmit = async () => {
