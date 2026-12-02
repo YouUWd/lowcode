@@ -1,6 +1,7 @@
 <template>
   <!-- 需求①：基于 data_change_log 的操作人流水账。
        r20 以操作人分区；r22 区内再按「同一次操作 (ref_id + op_time)」分批：同批字段(含新增)合并一块，不同时间仍分开。
+       r23 批次头仅显示时间 (流水账)，不再单列审批节点动作标签 (如「订单主管审批-编辑」，那属于「审批节点」日志)。
        status 视为普通字段成行展示。操作人统一取数据中心当前身份。 -->
   <div class="space-y-4">
     <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
@@ -19,12 +20,10 @@
         <div class="p-3 space-y-3">
           <!-- 同一次操作 (批次) 的字段合并一块 -->
           <div v-for="(b, bi) in g.batches" :key="(b.refId || 'single') + '-' + bi" class="rounded-lg border border-outline-variant/20 bg-surface-container-low/40 overflow-hidden">
-            <div class="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1.5 border-b border-outline-variant/15">
-              <span class="flex items-center gap-1.5 text-[10px]">
-                <span class="px-1.5 py-0.5 rounded border font-bold" :class="sourceBadge(b.source)">{{ sourceText(b.source) }}</span>
-                <span class="text-on-surface-variant font-semibold">{{ b.label || sourceText(b.source) }}</span>
-              </span>
-              <span class="text-[9px] text-outline font-mono">{{ fmtTime(b.opTime) }}</span>
+            <!-- 流水账：仅以时间分隔同一次操作的字段，不再单列审批节点动作标签 (那属于「审批节点」日志) -->
+            <div class="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-outline-variant/15 text-[10px] text-outline font-mono">
+              <Clock class="w-3 h-3 shrink-0" />
+              <span>{{ fmtTime(b.opTime) }}</span>
             </div>
             <div class="p-2.5 space-y-2.5">
               <div v-for="c in b.changes" :key="c.id" class="space-y-1">
@@ -47,7 +46,7 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue';
-import { RotateCw, User } from 'lucide-vue-next';
+import { RotateCw, User, Clock } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
@@ -108,8 +107,6 @@ const load = async () => {
 const beforeVal = (c) => (c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before)) : c.before);
 const afterVal = (c) => (c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue)) : c.newValue);
 
-const sourceText = (s) => ({ save: '保存', submit: '提交审批', approval: '审批', realtime_save: '实时保存', nature_switch: '性质切换' }[s] || s || '操作');
-const sourceBadge = (s) => ({ save: 'bg-slate-50 text-slate-600 border-slate-200', submit: 'bg-primary/10 text-primary border-primary/30', approval: 'bg-emerald-50 text-emerald-700 border-emerald-200' }[s] || 'bg-surface-container-low text-outline border-outline-variant/30');
 const fmtTime = (t) => {
   if (!t) return '';
   const d = new Date(t);
