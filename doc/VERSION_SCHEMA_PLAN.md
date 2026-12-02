@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r18：原值/新值 chip 缩进+去文字标签+null 与 "" 区分（共用 BeforeAfter.vue），操作流水与节点变动统一，见 §4.7 / §12）
+> 状态：**已实施并验证**（r19：修复空字符串 "" 删除线不可见——引号字形靠上，改用显式横线叠在引号高度处（BeforeAfter.vue），见 §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -230,6 +230,7 @@ WHERE status <> -99
   **r16：字段行展示原值（before）→新值**（原值由 `annotateChangeTypes` 回放得到；新增原值为 `—`，删除行原值为被删行字段快照）。
   **r17：原值/新值改用高对比 chip**（共用 `BeforeAfter.vue`）——原值玫红底删除线、新值翠绿底加粗。
   **r18：chip 行相对字段行缩进（左侧竖线引导）；去掉「原值/新值」文字标签（箭头已表意）；`null` 显示 `null`、空字符串显示 `""`，二者区分。**
+  **r19：空字符串 `""` 的删除线改用显式横线叠在引号高度处（`top-[30%]`），修复引号字形靠上导致 CSS `line-through` 落在引号下方而看不见的问题。**
 - **② 审批节点日志（`ApprovalNodeLog.vue`，页签「审批节点」）**：基于 **`sys_approval_log`**（配置库）。
   新增 `GET /api/workflow/record-log/:moduleId/:recordId`（`WorkflowService.getRecordApprovalLog`）——
   跨该单据**所有流程实例（含历史版本）**汇总节点动作，按 id 升序返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`。
@@ -260,6 +261,8 @@ WHERE status <> -99
 > **原值**玫红底（`bg-rose-100`）+ 删除线、**新值**翠绿底（`bg-emerald-100`）+ 加粗，中间箭头连接；
 > **r18：去掉「原值/新值」文字标签（箭头已表意）；chip 行相对字段行缩进（`ml-4 pl-4 border-l-2` 左侧竖线引导）**；
 > **空值与空白字符串区分：`null`/`undefined` 显示 `null`（新增原值中性斜体 chip）、空字符串显示 `""`**；删除的新值用玫红 chip 显示「已删除」，脱敏值斜体。
+> **r19：空字符串 `""` 的引号字形靠上，CSS `line-through` 画在中线会落在引号下方而看不见**——故空字符串原值 chip 改用一条显式横线
+> （`absolute left-1 right-1 top-[30%] h-[1.5px] bg-rose-500/80`）叠在引号高度处，确保删除线可见；普通值仍用 `line-through`。
 > 字段名/类型徽章独占一行、chip 缩进另起一行，层级与对比更醒目。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
@@ -413,7 +416,12 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复，全部通过）
+
+**r19（空字符串 "" 删除线可见性修复，纯前端）**
+- 现象：`""` 原值 chip 的删除线看不见。根因：双引号字形位于行盒上部，CSS `line-through` 画在中线（x-height 中部）落在引号下方，未穿过引号；普通文本（如「加急」）不受影响。
+- 修复：`BeforeAfter.vue` 空字符串原值 chip 改用显式横线 `absolute left-1 right-1 top-[30%] h-[1.5px] bg-rose-500/80` 叠在引号高度处；普通值仍用 `line-through`。
+- 前端 `npm run build` exit 0；构建产物 CSS 含 `.top-\[30\%\]{top:30%}`、`.h-\[1\.5px\]{height:1.5px}`、`bg-rose-500\/80`；dev 转换 200；未污染预览库。
 
 **r18（chip 缩进 + 去文字标签 + null/"" 区分，纯前端）**
 - 前端 `npm run build` exit 0；`BeforeAfter.vue` 去掉「原值/新值」文字标签（箭头表意），`fmt` 区分 `null`/`undefined`→`null` 与空字符串→`""`；
