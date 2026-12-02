@@ -1,10 +1,8 @@
 <template>
-  <!-- 原值 → 新值 高对比展示：原值玫红删除线 chip、新值翠绿加粗 chip (新增原值中性「（空）」、删除新值玫红「已删除」) -->
+  <!-- 原值 → 新值 高对比 chip：原值玫红删除线、新值翠绿加粗；箭头表意，不加文字标签；null 显示 null、空字符串显示 "" -->
   <span class="inline-flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
-    <span class="text-[9px] text-outline font-sans shrink-0">原值</span>
     <span class="px-1.5 py-0.5 rounded-md border break-all max-w-full" :class="beforeClass">{{ beforeText }}</span>
     <ArrowRight class="w-3.5 h-3.5 text-outline shrink-0" />
-    <span class="text-[9px] text-outline font-sans shrink-0">新值</span>
     <span class="px-1.5 py-0.5 rounded-md border break-all max-w-full" :class="afterClass">{{ afterText }}</span>
   </span>
 </template>
@@ -21,16 +19,18 @@ const props = defineProps({
   deleted: { type: Boolean, default: false },
 });
 
+// 空值(null/undefined)与空白字符串("")区分显示
 const fmt = (v) => {
-  if (v === null || v === undefined || v === '') return '（空）';
+  if (v === null || v === undefined) return 'null';
+  if (v === '') return '""';
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
 };
 const beforeText = computed(() => fmt(props.before));
 const afterText = computed(() => (props.deleted ? '已删除' : fmt(props.after)));
 
 const beforeClass = computed(() => {
-  // 新增：原值本不存在 → 中性弱化；其余：玫红 + 删除线 (被替换/被删除的旧值)
-  if (props.changeType === 'add') return 'bg-surface-container-high text-outline border-outline-variant/30';
+  // 新增：原值本不存在(null) → 中性弱化斜体；其余：玫红 + 删除线 (被替换/被删除的旧值)
+  if (props.changeType === 'add') return 'bg-surface-container-high text-outline border-outline-variant/30 italic';
   return 'bg-rose-100 text-rose-800 border-rose-300 line-through decoration-rose-400' + (props.masked ? ' italic' : '');
 });
 const afterClass = computed(() => {

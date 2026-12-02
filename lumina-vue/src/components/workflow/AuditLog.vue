@@ -32,7 +32,9 @@
               <span class="text-on-surface-variant font-semibold">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
               <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
             </div>
-            <BeforeAfter :before="c.before" :after="c.newValue" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" />
+            <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
+              <BeforeAfter :before="c.before" :after="c.newValue" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" />
+            </div>
           </div>
         </div>
         <div v-else class="mt-1 text-[10px] text-outline italic">仅状态变迁，无字段变更</div>

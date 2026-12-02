@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r17：原值/新值高对比 chip 展示（共用 BeforeAfter.vue，玫红原值/翠绿新值+标签），操作流水与节点变动统一，见 §4.7 / §12）
+> 状态：**已实施并验证**（r18：原值/新值 chip 缩进+去文字标签+null 与 "" 区分（共用 BeforeAfter.vue），操作流水与节点变动统一，见 §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -228,7 +228,8 @@ WHERE status <> -99
   **`[变更类型徽章] table.field：原值 → 新值`**（删除行记 `deleted`，脱敏字段斜体 `***`）。即「谁、何时、做了什么动作、把哪些字段从什么改成什么」。
   **r15：每条变更（含 status）标注变更类型——新增/删除/修改**（判定见下方共用工具）。
   **r16：字段行展示原值（before）→新值**（原值由 `annotateChangeTypes` 回放得到；新增原值为 `—`，删除行原值为被删行字段快照）。
-  **r17：原值/新值改用高对比 chip**（共用 `BeforeAfter.vue`）——原值玫红底删除线、新值翠绿底加粗，并加「原值/新值」文字标签。
+  **r17：原值/新值改用高对比 chip**（共用 `BeforeAfter.vue`）——原值玫红底删除线、新值翠绿底加粗。
+  **r18：chip 行相对字段行缩进（左侧竖线引导）；去掉「原值/新值」文字标签（箭头已表意）；`null` 显示 `null`、空字符串显示 `""`，二者区分。**
 - **② 审批节点日志（`ApprovalNodeLog.vue`，页签「审批节点」）**：基于 **`sys_approval_log`**（配置库）。
   新增 `GET /api/workflow/record-log/:moduleId/:recordId`（`WorkflowService.getRecordApprovalLog`）——
   跨该单据**所有流程实例（含历史版本）**汇总节点动作，按 id 升序返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`。
@@ -255,9 +256,11 @@ WHERE status <> -99
 > **r16：删除行（`deleted`）的 `before` 由运行值重建被删行字段快照 `{字段:值}`**（按 `main:`/`表:行:` 前缀收集并清除运行值），
 > 故操作流水可展示「原值 → 已删除」；非删除行 `before` 即上一已知值，操作流水据此显示「原值 → 新值」。
 
-> **原值/新值高对比展示（r17，`BeforeAfter.vue` 共用）**：操作流水与节点变动的每条变更改用独立 chip——
-> **原值**玫红底（`bg-rose-100`）+ 删除线、**新值**翠绿底（`bg-emerald-100`）+ 加粗，前置「原值/新值」文字标签 + 箭头；
-> 新增的原值用中性弱化 chip 显示「（空）」，删除的新值用玫红 chip 显示「已删除」，脱敏值斜体。字段名/类型徽章独占一行、chip 另起一行，对比更醒目。
+> **原值/新值高对比展示（r17，`BeforeAfter.vue` 共用；r18 调整）**：操作流水与节点变动的每条变更改用独立 chip——
+> **原值**玫红底（`bg-rose-100`）+ 删除线、**新值**翠绿底（`bg-emerald-100`）+ 加粗，中间箭头连接；
+> **r18：去掉「原值/新值」文字标签（箭头已表意）；chip 行相对字段行缩进（`ml-4 pl-4 border-l-2` 左侧竖线引导）**；
+> **空值与空白字符串区分：`null`/`undefined` 显示 `null`（新增原值中性斜体 chip）、空字符串显示 `""`**；删除的新值用玫红 chip 显示「已删除」，脱敏值斜体。
+> 字段名/类型徽章独占一行、chip 缩进另起一行，层级与对比更醒目。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -410,7 +413,12 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分，全部通过）
+
+**r18（chip 缩进 + 去文字标签 + null/"" 区分，纯前端）**
+- 前端 `npm run build` exit 0；`BeforeAfter.vue` 去掉「原值/新值」文字标签（箭头表意），`fmt` 区分 `null`/`undefined`→`null` 与空字符串→`""`；
+  `AuditLog`/`NodeChangeSummary` 的 chip 行包 `ml-4 pl-4 border-l-2 border-outline-variant/25` 缩进引导。
+- 三个 SFC 经 Vite dev 转换均 **200 无编译错误**；新增原值=`null`（中性斜体）、修改原值为 `""` 时显示 `""`（玫红删除线），二者不再混淆；未污染预览库。
 
 **r17（原值/新值高对比 chip，纯前端）**
 - 前端 `npm run build` exit 0；新增 `BeforeAfter.vue`（原值玫红删除线 chip / 新值翠绿加粗 chip + 「原值/新值」标签 + 箭头）；

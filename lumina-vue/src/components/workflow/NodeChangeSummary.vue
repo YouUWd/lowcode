@@ -32,7 +32,9 @@
                 <span class="text-on-surface-variant font-semibold">{{ fieldLabel(c) }}</span>
                 <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
               </div>
-              <BeforeAfter :before="c.before" :after="c.after" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" />
+              <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
+                <BeforeAfter :before="c.before" :after="c.after" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" />
+              </div>
             </div>
           </div>
           <div v-if="node.operator" class="mt-2.5 pt-2 border-t border-outline-variant/15 text-[10px] text-outline flex items-center gap-1">
