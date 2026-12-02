@@ -1,5 +1,5 @@
 <template>
-  <!-- 需求②：审批节点日志 (sys_approval_log，跨实例汇总发起/通过/驳回/编辑) -->
+  <!-- 需求②：审批节点日志 (sys_approval_log，跨实例汇总发起/通过/驳回；不含审批过程中的编辑动作) -->
   <div class="space-y-5">
     <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
       <RotateCw class="w-5 h-5 text-primary animate-spin" />
@@ -61,13 +61,14 @@ const load = async () => {
   loading.value = true;
   try {
     const rows = await workflowApi.getRecordLog(props.moduleId, props.recordId);
-    const list = Array.isArray(rows) ? rows : [];
+    // 仅展示正式审批操作 (发起/通过/驳回)，过滤审批过程中的编辑动作 (edit)——编辑明细见「操作流水/节点变动」
+    const list = (Array.isArray(rows) ? rows : []).filter(e => e.action !== 'edit');
     const map = new Map();
     for (const e of list) {
       if (!map.has(e.businessNo)) map.set(e.businessNo, { businessNo: e.businessNo, macroStatus: e.macroStatus, entries: [] });
       map.get(e.businessNo).entries.push(e);
     }
-    flows.value = [...map.values()];
+    flows.value = [...map.values()].filter(f => f.entries.length);
   } catch (e) {
     console.warn('[ApprovalNodeLog] 加载失败:', e);
     flows.value = [];
