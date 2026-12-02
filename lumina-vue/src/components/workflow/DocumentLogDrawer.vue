@@ -14,19 +14,20 @@
               <X class="w-4 h-4" />
             </button>
           </div>
-          <!-- 分页签 -->
-          <div class="px-5 pt-3 flex items-center gap-1 border-b border-outline-variant/20">
+          <!-- 分页签：① 操作流水 ② 审批节点 ③ 节点变动 ④ 版本历史 -->
+          <div class="px-5 pt-3 flex items-center gap-1 border-b border-outline-variant/20 overflow-x-auto">
             <button
               v-for="t in tabs" :key="t.key"
               @click="activeTab = t.key"
-              class="px-3 py-2 text-xs font-bold rounded-t-lg transition-colors cursor-pointer border-b-2 -mb-px"
+              class="px-3 py-2 text-xs font-bold rounded-t-lg transition-colors cursor-pointer border-b-2 -mb-px whitespace-nowrap"
               :class="activeTab === t.key ? 'text-primary border-primary' : 'text-on-surface-variant border-transparent hover:text-on-surface'"
             >{{ t.label }}</button>
           </div>
           <div class="flex-1 overflow-y-auto p-5">
-            <ChangeDiff v-if="activeTab === 'diff'" :businessNo="businessNo" :role="role" />
-            <VersionHistory v-else-if="activeTab === 'version'" :moduleId="moduleId" :recordId="recordId" :role="role" @restored="$emit('restored')" />
-            <AuditLog v-else :moduleId="moduleId" :recordId="recordId" :role="role" />
+            <AuditLog v-if="activeTab === 'ledger'" :moduleId="moduleId" :recordId="recordId" :role="role" />
+            <ApprovalNodeLog v-else-if="activeTab === 'node'" :moduleId="moduleId" :recordId="recordId" :role="role" />
+            <NodeChangeSummary v-else-if="activeTab === 'nodechange'" :moduleId="moduleId" :recordId="recordId" :role="role" />
+            <VersionHistory v-else :moduleId="moduleId" :recordId="recordId" :role="role" @restored="$emit('restored')" />
           </div>
         </div>
       </div>
@@ -37,9 +38,10 @@
 <script setup>
 import { ref } from 'vue';
 import { ScrollText, X } from 'lucide-vue-next';
-import ChangeDiff from './ChangeDiff.vue';
-import VersionHistory from './VersionHistory.vue';
 import AuditLog from './AuditLog.vue';
+import ApprovalNodeLog from './ApprovalNodeLog.vue';
+import NodeChangeSummary from './NodeChangeSummary.vue';
+import VersionHistory from './VersionHistory.vue';
 
 defineProps({
   modelValue: { type: Boolean, default: false },
@@ -51,11 +53,12 @@ defineProps({
 defineEmits(['update:modelValue', 'restored']);
 
 const tabs = [
-  { key: 'diff', label: '变更对比' },
+  { key: 'ledger', label: '操作流水' },
+  { key: 'node', label: '审批节点' },
+  { key: 'nodechange', label: '节点变动' },
   { key: 'version', label: '版本历史' },
-  { key: 'log', label: '操作日志' },
 ];
-const activeTab = ref('log');
+const activeTab = ref('ledger');
 </script>
 
 <style scoped>

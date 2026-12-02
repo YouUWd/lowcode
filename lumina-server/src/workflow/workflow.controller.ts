@@ -51,6 +51,15 @@ export class WorkflowController {
     return this.workflowService.findAllInstances({ moduleId, targetEntity, targetRecordId });
   }
 
+  /** 单据级审批节点日志 (跨实例汇总 sys_approval_log，供日志抽屉「审批节点」页签) */
+  @Get('record-log/:moduleId/:recordId')
+  async getRecordLog(
+    @Param('moduleId') moduleId: string,
+    @Param('recordId') recordId: string,
+  ) {
+    return this.workflowService.getRecordApprovalLog(moduleId, recordId);
+  }
+
   @Get('tasks/:businessNo')
   async getTasks(@Param('businessNo') businessNo: string) {
     return this.workflowService.getActiveTasks(businessNo);

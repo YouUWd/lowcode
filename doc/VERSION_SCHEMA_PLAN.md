@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r11：单据审批视图 UI 重构——顶部审批节点 stepper + 原样式表单内容（不切 tab）+ 底部通过/驳回/日志抽屉，纯前端、后端零改动，见 §4.6 / §12）
+> 状态：**已实施并验证**（r12：日志抽屉三类日志——操作人流水账 / 审批节点日志 / 审批节点区间变动汇总，新增单据级审批节点日志 API，见 §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -209,14 +209,35 @@ WHERE status <> -99
   点击调用 `POST /workflow/handle/:businessNo`（`handleTask` PASS/REJECT）——后端 `handlePass/handleReject` **只改任务态 →
   finalize/下一节点 → `syncVersionLifecycle` 改 `orders.status`**，**零业务数据写入**（r11 后端无改动）。办理后重挂载表单 +
   刷新 stepper/版本/日志。数据保存（编辑提案）与通过（推进 status）是**两个独立动作**，延续 r10「编辑与通过分离」语义。
-- **日志抽屉**（`DocumentLogDrawer.vue`，底部「日志」按钮开启）：三分页签——
-  **变更对比**（复用 `ChangeDiff`，baseline→payload）/ **版本历史**（复用 `VersionHistory`，含还原）/
-  **操作日志**（新增 `AuditLog.vue` + `api/audit.js`，`GET /audit/:moduleId/:recordId/status-summary` 按 `ref_id` 聚合批次，
-  展示 status 变迁徽章 + 字段级 `new_value` 明细，按 `X-Role` 脱敏）。
+- **日志抽屉**（`DocumentLogDrawer.vue`，底部「日志」按钮开启）：四分页签——**操作流水 / 审批节点 / 节点变动 / 版本历史**，
+  前三类对应 r12 明确的三类日志（详见 §4.7），版本历史复用 `VersionHistory`（含还原）。
 - **提交审批/还原**：`DocumentView` 内部处理 `submit-approval`（prompt 事由 → `startProcess` UPDATE → 重挂载表单）与
   版本还原回调，原 `index.vue` 的 `handleSubmitApproval/handleRestored` 逻辑下沉，列表返回时重挂载取最新数据。
 - **附带修复**：`DynamicForm` 审批编辑横幅模板使用 `badgeClass(docStatus)` 但脚本未解构（r10 潜在运行时未定义），
   补 `useDocStatus` 解构 `badgeClass`（移除摘要卡后该修复仍必要，横幅在审批中编辑态渲染）。
+
+### 4.7 日志抽屉的三类日志（r12）
+
+按用户要求，日志抽屉至少包含三类日志，分别由独立组件渲染（均监听 `refreshTrigger` 刷新、按 `X-Role` 脱敏）：
+
+- **① 操作人流水账（`AuditLog.vue`，页签「操作流水」）**：基于 **`data_change_log`** 的字段级流水。
+  调 `GET /api/audit/:moduleId/:recordId/log`（裸数组，id 升序），按 `ref_id` 批次分组、**时间升序**展示：
+  每批头部为 `label + source 徽章 + 操作人 + op_time + status 变迁徽章 + ref_id`，下挂该批每个字段行
+  `table.field = new_value`（删除行记 `deleted`，脱敏字段斜体 `***`）。即「谁、何时、做了什么动作、改了哪些字段成新值」。
+- **② 审批节点日志（`ApprovalNodeLog.vue`，页签「审批节点」）**：基于 **`sys_approval_log`**（配置库）。
+  新增 `GET /api/workflow/record-log/:moduleId/:recordId`（`WorkflowService.getRecordApprovalLog`）——
+  跨该单据**所有流程实例（含历史版本）**汇总节点动作，按 id 升序返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`。
+  前端按实例分组渲染时间线：`submit→发起提交 / pass→通过 / reject→驳回 / edit→审批中编辑`，含节点名、操作人（名录解析）、意见、系统标记。
+- **③ 审批节点区间变动汇总（`NodeChangeSummary.vue`，页签「节点变动」）**：**当前节点数据 vs 上一节点，修改了哪些字段**。
+  前端取 `getLog`（字段级、已脱敏）+ `getRecordLog`（实例/节点边界）+ 模块元数据（字段标签），**回放**字段级日志：
+  维护运行值映射（主表按 `main:字段`、子表/中间表按 `表:行:字段`），按 `ref_id→实例`、`label→节点`
+  （`save/submit→发起提交`，`X-编辑/通过/驳回→节点 X`）聚合每个节点的**净变更**（首 before / 末 after，净未变更丢弃）；
+  每节点一张卡片列出 `字段：旧值 → 新值`（新增标「新增」、删除标「删除」、脱敏 `***`）+ 节点 status 结果。
+  多版本按实例分段（`SAVE-/DEL-` 基线归入首个流程）。
+- **④ 版本历史**：复用 `VersionHistory`（orders 版本行 + data_change_log 推导，含还原）。
+
+> 数据源分工：**①③ 源于业务库 `data_change_log`**（字段级 + status），**② 源于配置库 `sys_approval_log`**（流程动作）；
+> ③ 的「上一节点值」由回放 `data_change_log` 的运行值推导（只存新值，旧值靠回放重建），脱敏一致性由 `getLog` 已脱敏值保证。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -280,6 +301,9 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
   `statusHistory[]`（status 变迁史）+ `batches[]`（按 ref_id 聚合，每批含 status 与字段变更）。
 - `GET /api/workflow/changes/:businessNo?role=` —— 审批对比（修改前→修改后）：
   由**流程实例 baseline + payload** 推导，交引擎脱敏 + 漂移检测（不再依赖独立变更记录表）。
+- `GET /api/workflow/record-log/:moduleId/:recordId`（r12）—— 单据级**审批节点日志**：跨该单据所有流程实例汇总
+  `sys_approval_log`（id 升序），返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`，
+  供日志抽屉「审批节点」页签（§4.7②）。
 
 ### 5.5 版本历史/详情的推导（r7 决策①）
 
@@ -366,7 +390,19 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志，全部通过）
+
+**r12（日志抽屉三类日志，前端 + 一个后端只读 API）**
+- 双端 `npm run build` exit 0；新增 `ApprovalNodeLog.vue` / `NodeChangeSummary.vue`，重写 `AuditLog.vue`（字段级流水账）/ `DocumentLogDrawer.vue`（四页签）；
+  后端新增 `GET /workflow/record-log/:moduleId/:recordId`（`getRecordApprovalLog`，跨实例汇总 sys_approval_log）+ `api/workflow.js getRecordLog`。
+- 四个新增/改动 SFC 经 Vite dev 转换均 **200 无编译错误**；API 重启后新端点生效。
+- **只读契约核验（不污染预览库）**：
+  `GET /workflow/record-log/Order/6` → submit→edit×2(订单主管审批)→pass(订单主管审批)→edit(财务审核)；
+  `GET /workflow/record-log/Order/3` → 两条流程各 submit→pass→pass（v1/v2）。
+- **节点变动汇总算法核验**（回放 getLog + getRecordLog，order6/order3 实数据）：
+  order6 → 发起提交[order_no/customer_id/amount 新增, status1] / 订单主管审批[remark ""→加急, tag +2/+1, status2] / 财务审核[remark 加急→加急123]；
+  order3 → v1 三节点仅 status(1/2/99)、v2 发起提交[remark null→加急]+三节点 status。多版本按实例正确分段，净未变更字段已过滤。
+- 三类日志数据源：①③ 业务库 `data_change_log`（字段级，按 X-Role 脱敏），② 配置库 `sys_approval_log`；未创建探针记录，预览库保持原样。
 
 **r11（单据审批视图 UI，纯前端、后端零改动）**
 - 前端 `npm run build` exit 0；新增 `DocumentView.vue` / `ApprovalStepper.vue` / `DocumentLogDrawer.vue` / `AuditLog.vue` / `api/audit.js`；

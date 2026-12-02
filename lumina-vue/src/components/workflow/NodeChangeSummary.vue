@@ -1,0 +1,167 @@
+<template>
+  <!-- 需求③：审批节点区间内的变动汇总 (当前节点数据 vs 上个节点，修改了哪些字段) -->
+  <div class="space-y-5">
+    <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
+      <RotateCw class="w-5 h-5 text-primary animate-spin" />
+      <span class="text-xs">汇总节点变动...</span>
+    </div>
+    <div v-else-if="!flows.length" class="py-8 text-center text-xs text-outline">暂无节点变动</div>
+    <div v-for="(flow, fi) in flows" :key="flow.key" class="space-y-3">
+      <div v-if="flows.length > 1 || flow.key !== 'DRAFT'" class="flex items-center gap-2 flex-wrap">
+        <GitBranch class="w-3.5 h-3.5 text-primary" />
+        <span class="text-xs font-bold text-on-surface font-mono">{{ flow.key === 'DRAFT' ? '草稿（未发起）' : flow.key }}</span>
+        <span v-if="flows.length > 1" class="text-[10px] text-outline">流程 {{ fi + 1 }}</span>
+      </div>
+      <!-- 每个审批节点一张卡片：本节点相对上一节点修改的字段 -->
+      <div v-for="node in flow.nodes" :key="node.nodeName" class="rounded-xl border border-outline-variant/30 bg-surface-container-low/40 overflow-hidden">
+        <div class="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-outline-variant/20 bg-surface-container-low">
+          <span class="text-xs font-bold text-on-surface flex items-center gap-1.5">
+            <component :is="node.nodeName === '发起提交' ? Send : CircleDot" class="w-3.5 h-3.5 text-primary" />
+            {{ node.nodeName }}
+          </span>
+          <span v-if="node.statusResult !== null && node.statusResult !== undefined" class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="badgeClass(node.statusResult)">
+            {{ formatStatus(node.statusResult) }}
+          </span>
+        </div>
+        <div class="p-3.5">
+          <div v-if="!node.changes.length" class="text-[11px] text-outline italic">本节点无字段变更（仅状态流转）</div>
+          <div v-else class="space-y-2">
+            <div v-for="(c, ci) in node.changes" :key="ci" class="flex items-start gap-2 text-[11px]">
+              <span class="text-on-surface-variant font-semibold shrink-0 min-w-[64px]">{{ fieldLabel(c) }}</span>
+              <span class="flex items-center gap-1.5 flex-wrap font-mono">
+                <span class="text-outline line-through">{{ fmtVal(c.before) }}</span>
+                <ArrowRight class="w-3 h-3 text-primary shrink-0" />
+                <span class="text-on-surface font-bold" :class="{ 'italic text-outline': c.masked }">{{ c.deleted ? '删除' : fmtVal(c.after) }}</span>
+                <span v-if="c.before === null && !c.deleted" class="px-1 py-0.5 rounded bg-emerald-50 text-emerald-600 text-[9px] font-bold border border-emerald-200">新增</span>
+                <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+              </span>
+            </div>
+          </div>
+          <div v-if="node.operator" class="mt-2.5 pt-2 border-t border-outline-variant/15 text-[10px] text-outline flex items-center gap-1">
+            <User class="w-3 h-3" />{{ node.operator }} · {{ fmtTime(node.opTime) }}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, watch, onMounted } from 'vue';
+import { RotateCw, User, GitBranch, ArrowRight, Send, CircleDot } from 'lucide-vue-next';
+import { auditApi } from '../../api/audit';
+import { workflowApi } from '../../api/workflow';
+import { dataEngineApi } from '../../api/dataEngine';
+import { appState } from '../../store/app';
+import { useDocStatus } from '../../composables/useDocStatus';
+
+const props = defineProps({
+  moduleId: { type: String, required: true },
+  recordId: { type: [String, Number], default: null },
+  role: { type: String, default: 'viewer' },
+});
+
+const { formatStatus, badgeClass } = useDocStatus(() => props.moduleId);
+
+const loading = ref(false);
+const flows = ref([]);
+const rootTable = ref('');
+const labelMap = ref({});
+
+const load = async () => {
+  if (!props.moduleId || props.recordId === null || props.recordId === undefined) { flows.value = []; return; }
+  loading.value = true;
+  try {
+    const [rows, nodeLog, meta] = await Promise.all([
+      auditApi.getLog(props.moduleId, props.recordId, props.role),
+      workflowApi.getRecordLog(props.moduleId, props.recordId),
+      dataEngineApi.getModuleMeta(props.moduleId),
+    ]);
+    const list = Array.isArray(rows) ? rows : [];
+    const logs = Array.isArray(nodeLog) ? nodeLog : [];
+    rootTable.value = meta?.mainTable?.tableName || list[0]?.rootTable || '';
+    // 字段标签映射 (主表 + 子表)
+    const lm = {};
+    (meta?.mainTable?.fields || []).forEach(f => { lm[`${meta.mainTable.tableName}.${f.columnName}`] = f.label; });
+    (meta?.subTables || []).forEach(s => (s.fields || []).forEach(f => { lm[`${s.tableName}.${f.columnName}`] = f.label; }));
+    labelMap.value = lm;
+
+    // ref_id → 实例 映射
+    const bizSet = new Set(logs.map(l => l.businessNo));
+    const logIdMap = new Map(logs.map(l => [String(l.id), l.businessNo]));
+    const firstBiz = logs[0]?.businessNo || null;
+    const resolveInstance = (refId) => {
+      if (refId && bizSet.has(refId)) return refId;
+      if (refId && /^\d+$/.test(String(refId)) && logIdMap.has(String(refId))) return logIdMap.get(String(refId));
+      return firstBiz || 'DRAFT'; // SAVE-/DEL- 等归入首个流程的基线
+    };
+    const resolveNode = (e) => {
+      if (e.source === 'save' || e.source === 'submit') return '发起提交';
+      const m = /^(.*)-(编辑|通过|驳回)$/.exec(e.label || '');
+      return m ? m[1] : (e.label || '审批');
+    };
+
+    // 回放字段级日志，维护运行值 (脱敏后)，按 实例→节点 聚合净变更 (首 before / 末 after)
+    const running = new Map();
+    const flowMap = new Map();
+    const ensureNode = (flowKey, nodeName) => {
+      if (!flowMap.has(flowKey)) flowMap.set(flowKey, { key: flowKey, nodes: new Map() });
+      const f = flowMap.get(flowKey);
+      if (!f.nodes.has(nodeName)) f.nodes.set(nodeName, { nodeName, changes: new Map(), statusResult: null, operator: null, opTime: null });
+      return f.nodes.get(nodeName);
+    };
+    for (const e of list) {
+      const flowKey = resolveInstance(e.refId);
+      const nodeName = resolveNode(e);
+      const node = ensureNode(flowKey, nodeName);
+      node.operator = e.operator || node.operator;
+      node.opTime = e.opTime || node.opTime;
+      if (e.fieldName === 'status') { node.statusResult = e.newValue; continue; }
+      const isMain = e.tableName === rootTable.value;
+      const key = isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
+      const before = running.has(key) ? running.get(key) : null;
+      const deleted = e.fieldName === 'deleted';
+      const after = deleted ? null : e.newValue;
+      const ck = `${e.tableName}:${e.recordId}:${e.fieldName}`;
+      if (!node.changes.has(ck)) {
+        node.changes.set(ck, { tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName, before, after, deleted, masked: !!e.masked });
+      } else {
+        const c = node.changes.get(ck);
+        c.after = after; c.deleted = deleted; c.masked = c.masked || !!e.masked;
+      }
+      running.set(key, after);
+    }
+    // 整理：丢弃净未变更 (before===after 且非脱敏)，Map → 数组保持顺序
+    const out = [];
+    for (const f of flowMap.values()) {
+      const nodes = [];
+      for (const n of f.nodes.values()) {
+        const changes = [...n.changes.values()].filter(c => c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? ''));
+        nodes.push({ nodeName: n.nodeName, statusResult: n.statusResult, operator: n.operator, opTime: n.opTime, changes });
+      }
+      out.push({ key: f.key, nodes });
+    }
+    flows.value = out;
+  } catch (e) {
+    console.warn('[NodeChangeSummary] 加载失败:', e);
+    flows.value = [];
+  } finally {
+    loading.value = false;
+  }
+};
+
+const fieldLabel = (c) => labelMap.value[`${c.tableName}.${c.fieldName}`] || (c.fieldName === 'deleted' ? '整行' : c.fieldName);
+const fmtVal = (v) => (v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
+const fmtTime = (t) => {
+  if (!t) return '';
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return String(t);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+watch(() => [props.moduleId, props.recordId, props.role], load);
+watch(() => appState.refreshTrigger, load);
+onMounted(load);
+defineExpose({ reload: load });
+</script>

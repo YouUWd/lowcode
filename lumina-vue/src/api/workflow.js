@@ -23,6 +23,13 @@ export const workflowApi = {
   },
 
   /**
+   * 单据级审批节点日志 (跨实例汇总 sys_approval_log：发起/通过/驳回/编辑)
+   */
+  getRecordLog(moduleId, recordId) {
+    return client.get(`/workflow/record-log/${moduleId}/${recordId}`);
+  },
+
+  /**
    * 变更内容对比 (修改前→修改后)，按角色脱敏
    */
   getChanges(businessNo, roleCode) {

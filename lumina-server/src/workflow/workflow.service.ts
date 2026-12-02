@@ -722,6 +722,32 @@ export class WorkflowService {
   }
 
   /**
+   * 单据级审批节点日志：跨该单据的所有流程实例 (含历史版本) 汇总 sys_approval_log，
+   * 按时间升序返回发起/通过/驳回/编辑等节点动作 (供日志抽屉「审批节点」页签)。
+   */
+  async getRecordApprovalLog(moduleId: string, recordId: string) {
+    const instances = await this.configDb('sys_approval_instance')
+      .where({ module_id: moduleId, target_record_id: String(recordId) })
+      .orderBy('created_at', 'asc');
+    if (!instances.length) return [];
+    const bizNos = instances.map((i: any) => i.business_no);
+    const instMap = new Map(instances.map((i: any) => [i.business_no, i]));
+    const logs = await this.configDb('sys_approval_log')
+      .whereIn('business_no', bizNos).orderBy('id', 'asc');
+    return logs.map((l: any) => ({
+      id: l.id,
+      businessNo: l.business_no,
+      nodeName: l.node_name,
+      action: l.action_type,
+      operator: l.operator,
+      comment: l.comment,
+      time: l.created_at,
+      isSystem: !!l.is_system,
+      macroStatus: (instMap.get(l.business_no) as any)?.macro_status ?? null,
+    }));
+  }
+
+  /**
    * 获取单据当前活跃的任务
    */
   async getActiveTasks(businessNo: string) {
