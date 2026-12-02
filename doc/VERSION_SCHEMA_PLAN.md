@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r15：操作流水与节点变动每条变更标注变更类型（新增/删除/修改），共用 utils/changeLog.js 回放判定，见 §4.7 / §12）
+> 状态：**已实施并验证**（r16：操作流水字段行展示原值→新值（含 status 原状态→新状态、删除行原值快照），见 §4.7① / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -224,9 +224,10 @@ WHERE status <> -99
 
 - **① 操作人流水账（`AuditLog.vue`，页签「操作流水」）**：基于 **`data_change_log`** 的字段级流水。
   调 `GET /api/audit/:moduleId/:recordId/log`（裸数组，id 升序），按 `ref_id` 批次分组、**时间升序**展示：
-  每批头部为 `label + source 徽章 + 操作人 + op_time + status 变迁徽章 + ref_id`，下挂该批每个字段行
-  **`[变更类型徽章] table.field = new_value`**（删除行记 `deleted`，脱敏字段斜体 `***`）。即「谁、何时、做了什么动作、改了哪些字段成新值」。
+  每批头部为 `label + source 徽章 + 操作人 + op_time + status 变迁徽章（r16 含原状态→新状态）+ ref_id`，下挂该批每个字段行
+  **`[变更类型徽章] table.field：原值 → 新值`**（删除行记 `deleted`，脱敏字段斜体 `***`）。即「谁、何时、做了什么动作、把哪些字段从什么改成什么」。
   **r15：每条变更（含 status）标注变更类型——新增/删除/修改**（判定见下方共用工具）。
+  **r16：字段行展示原值（before）→新值**（原值由 `annotateChangeTypes` 回放得到；新增原值为 `—`，删除行原值为被删行字段快照）。
 - **② 审批节点日志（`ApprovalNodeLog.vue`，页签「审批节点」）**：基于 **`sys_approval_log`**（配置库）。
   新增 `GET /api/workflow/record-log/:moduleId/:recordId`（`WorkflowService.getRecordApprovalLog`）——
   跨该单据**所有流程实例（含历史版本）**汇总节点动作，按 id 升序返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`。
@@ -247,9 +248,11 @@ WHERE status <> -99
 
 > **变更类型判定（r15，`utils/changeLog.js` 共用）**：`data_change_log` 只存新值，故回放历史值得 `before` 后判定——
 > `field_name='deleted'`→**删除**；无历史值（`before==null`）→**新增**；有历史值且变化→**修改**。
-> `annotateChangeTypes(entries, rootTable)` 为「操作流水」逐条标注（运行值键：主表 `main:字段`、子表/中间表 `表:行:字段`）；
+> `annotateChangeTypes(entries, rootTable)` 为「操作流水」逐条标注 `before`+`changeType`（运行值键：主表 `main:字段`、子表/中间表 `表:行:字段`）；
 > 「节点变动」用 `classifyChange(before, deleted)` 对每节点净变更标注。徽章配色：新增=绿、删除=红、修改=蓝。
 > 子表/中间表按值对象语义（后端 `logDiff`）：新增行逐字段=新增、移除行=删除；主表字段首次置值=新增、后续编辑=修改。
+> **r16：删除行（`deleted`）的 `before` 由运行值重建被删行字段快照 `{字段:值}`**（按 `main:`/`表:行:` 前缀收集并清除运行值），
+> 故操作流水可展示「原值 → 已删除」；非删除行 `before` 即上一已知值，操作流水据此显示「原值 → 新值」。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -402,7 +405,14 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值，全部通过）
+
+**r16（操作流水展示原值→新值，纯前端）**
+- 前端 `npm run build` exit 0；`AuditLog` 字段行改为 `[类型徽章] 字段：原值 → 新值`（加 ArrowRight），status 徽章含 `原状态 → 新状态`；
+  `utils/changeLog.js annotateChangeTypes` 为删除行重建被删行字段快照作 before。
+- 两个改动模块经 Vite dev 转换均 **200 无编译错误**。
+- **原值核验（order6 实数据回放）**：remark ""→加急→加急123、status 1→2 均带原值；新增字段原值=—（null）；删除行原值=被删行快照。
+- 未污染预览库。
 
 **r15（操作流水/节点变动标注变更类型，纯前端）**
 - 前端 `npm run build` exit 0；新增 `utils/changeLog.js`（`annotateChangeTypes`/`classifyChange`/`changeTypeText`/`changeTypeClass`）；

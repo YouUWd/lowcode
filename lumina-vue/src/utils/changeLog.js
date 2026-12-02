@@ -27,18 +27,30 @@ const runningKey = (e, rootTable) =>
   e.tableName === rootTable ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
 
 /**
- * 回放字段级日志 (按 id 升序)，为每条补充 before(上一已知值) 与 changeType。
+ * 回放字段级日志 (按 id 升序)，为每条补充 before(原值) 与 changeType。
  * 返回新数组，不改动入参；status 行同样参与 (首次置值=新增、后续=修改)。
+ * 删除行 (field_name='deleted') 的 before 由运行值重建该行被删前的字段快照 {字段:值}，
+ * 以便操作流水展示「原值 → 已删除」。
  */
 export function annotateChangeTypes(entries, rootTable) {
   const running = new Map();
   return (entries || []).map((e) => {
+    const deleted = e.fieldName === 'deleted';
+    if (deleted) {
+      // 重建被删行/单据的原值快照 (主表按 main: 前缀，子表/中间表按 表:行: 前缀)
+      const prefix = e.tableName === rootTable ? 'main:' : `${e.tableName}:${e.recordId}:`;
+      const snapshot = {};
+      for (const [k, v] of running) {
+        if (k.startsWith(prefix) && v !== null && v !== undefined) snapshot[k.slice(prefix.length)] = v;
+      }
+      for (const k of [...running.keys()]) if (k.startsWith(prefix)) running.delete(k);
+      const before = Object.keys(snapshot).length ? snapshot : null;
+      return { ...e, before, changeType: 'delete' };
+    }
     const key = runningKey(e, rootTable);
     const before = running.has(key) ? running.get(key) : null;
-    const deleted = e.fieldName === 'deleted';
-    const after = deleted ? null : e.newValue;
-    const changeType = classifyChange(before, deleted);
-    running.set(key, after);
+    const changeType = classifyChange(before, false);
+    running.set(key, e.newValue);
     return { ...e, before, changeType };
   });
 }

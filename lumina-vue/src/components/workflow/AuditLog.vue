@@ -20,7 +20,7 @@
           <span class="flex items-center gap-1"><User class="w-3 h-3" />{{ b.operator || '系统' }}</span>
           <span v-if="b.status !== null && b.status !== undefined" class="flex items-center gap-1">
             <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="changeTypeClass(b.statusType)">{{ changeTypeText(b.statusType) }}</span>
-            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="badgeClass(b.status)">status → {{ formatStatus(b.status) }}</span>
+            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="badgeClass(b.status)">status <template v-if="b.statusBefore !== null && b.statusBefore !== undefined">{{ formatStatus(b.statusBefore) }} → </template>{{ formatStatus(b.status) }}</span>
           </span>
           <span class="text-outline font-mono">ref:{{ b.refId }}</span>
         </div>
@@ -29,7 +29,11 @@
           <div v-for="c in b.changes" :key="c.id" class="flex items-start gap-2 text-[11px]">
             <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
             <span class="text-on-surface-variant font-medium shrink-0">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
-            <span class="text-on-surface font-mono break-all" :class="{ 'text-outline italic': c.masked }">{{ c.fieldName === 'deleted' ? '已删除' : fmtVal(c.newValue) }}</span>
+            <span class="flex items-center gap-1.5 flex-wrap font-mono min-w-0">
+              <span class="text-outline line-through break-all" :class="{ italic: c.masked }" title="原值">{{ fmtVal(c.before) }}</span>
+              <ArrowRight class="w-3 h-3 text-primary shrink-0" />
+              <span class="text-on-surface font-bold break-all" :class="{ 'italic text-outline': c.masked }" title="新值">{{ c.fieldName === 'deleted' ? '已删除' : fmtVal(c.newValue) }}</span>
+            </span>
             <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline shrink-0">[{{ c.tableName }}#{{ c.recordId }}]</span>
           </div>
         </div>
@@ -41,7 +45,7 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue';
-import { RotateCw, User } from 'lucide-vue-next';
+import { RotateCw, User, ArrowRight } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
@@ -72,9 +76,9 @@ const load = async () => {
     const map = new Map();
     for (const e of annotated) {
       const key = e.refId ?? `single-${e.id}`;
-      if (!map.has(key)) map.set(key, { refId: e.refId, source: e.source, label: e.label, operator: e.operator, opTime: e.opTime, status: null, statusType: null, changes: [] });
+      if (!map.has(key)) map.set(key, { refId: e.refId, source: e.source, label: e.label, operator: e.operator, opTime: e.opTime, status: null, statusBefore: null, statusType: null, changes: [] });
       const b = map.get(key);
-      if (e.fieldName === 'status') { b.status = e.newValue; b.statusType = e.changeType; }
+      if (e.fieldName === 'status') { b.status = e.newValue; b.statusBefore = e.before; b.statusType = e.changeType; }
       else b.changes.push(e);
     }
     batches.value = [...map.values()];
