@@ -116,7 +116,8 @@ export class DataChangeLogService {
       const a = after?.main?.[col];
       if (!this.valuesEqual(b, a)) entries.push({ tableName: t, recordId: afterPhysicalId, fieldName: col, newValue: a ?? null });
     }
-    // 子表内容 diff (值对象：新增行逐字段记录，移除行记 deleted；未变不记)
+    // 子表内容 diff (按行 id 匹配)：同 id 行逐字段比对记「修改」(未变不记)；新 id 行逐字段记「新增」；移除的 id 行记 deleted。
+    // 行身份稳定 (原地更新) 时，改价等只记该字段修改，不再整行删除+新增。
     const junctionTables = new Set(meta.relations.map((r: any) => r.junctionTable));
     for (const sub of meta.subTables) {
       if (junctionTables.has(sub.tableName)) continue;
@@ -125,25 +126,19 @@ export class DataChangeLogService {
       const bizCols = sub.fields
         .filter((f: any) => f.columnName !== 'id' && f.columnName !== sub.foreignKey && f.columnName !== 'created_at' && f.columnName !== 'updated_at')
         .map((f: any) => f.columnName);
-      const sig = (r: any) => JSON.stringify(bizCols.map((c: string) => r[c] ?? null));
-      const bCount = new Map<string, number>();
-      bRows.forEach((r: any) => { const s = sig(r); bCount.set(s, (bCount.get(s) || 0) + 1); });
-      const aCount = new Map<string, number>();
-      aRows.forEach((r: any) => { const s = sig(r); aCount.set(s, (aCount.get(s) || 0) + 1); });
-      const usedB = new Map<string, number>();
+      const bById = new Map<any, any>(bRows.map((r: any) => [r.id, r]));
+      const aById = new Map<any, any>(aRows.map((r: any) => [r.id, r]));
       for (const r of aRows) {
-        const s = sig(r);
-        const avail = (bCount.get(s) || 0) - (usedB.get(s) || 0);
-        if (avail > 0) { usedB.set(s, (usedB.get(s) || 0) + 1); continue; } // 未变
-        for (const c of bizCols) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: c, newValue: r[c] ?? null });
+        const b = bById.get(r.id);
+        if (b) {
+          // 同 id 行：仅记录发生变化的字段 (修改)
+          for (const c of bizCols) if (!this.valuesEqual(b[c], r[c])) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: c, newValue: r[c] ?? null });
+        } else {
+          // 新 id 行：逐字段记录 (新增)
+          for (const c of bizCols) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: c, newValue: r[c] ?? null });
+        }
       }
-      const usedA = new Map<string, number>();
-      for (const r of bRows) {
-        const s = sig(r);
-        const avail = (aCount.get(s) || 0) - (usedA.get(s) || 0);
-        if (avail > 0) { usedA.set(s, (usedA.get(s) || 0) + 1); continue; }
-        entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: 'deleted', newValue: null });
-      }
+      for (const r of bRows) if (!aById.has(r.id)) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: 'deleted', newValue: null });
     }
     // 中间表链接 diff (新增 tag 记 rightFk，移除记 deleted)
     for (const rel of meta.relations) {

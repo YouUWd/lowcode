@@ -4,7 +4,8 @@
  *   - field_name === 'deleted'        → 删除 (delete)
  *   - 无历史值 (before == null)        → 新增 (add)
  *   - 有历史值且发生变化               → 修改 (update)
- * 子表/中间表按值对象语义：新增行逐字段=新增、移除行=删除 (后端 logDiff 即如此记录)。
+ * 子表按行 id 语义 (r24，后端 logDiff)：同 id 行仅记变化字段=修改、新 id 行逐字段=新增、移除的 id 行=删除；
+ * 中间表按链接值语义：新增链接=新增、移除链接=删除。
  */
 
 export const changeTypeText = (t) => ({ add: '新增', delete: '删除', update: '修改' }[t] || '变更');

@@ -149,14 +149,25 @@ export class DocumentVersionService {
     for (const sub of meta.subTables) {
       if (junctionTables.has(sub.tableName)) continue;
       if (main[sub.tableName] === undefined) continue;
-      await db(sub.tableName).where(sub.foreignKey, physicalId).delete();
-      for (const item of main[sub.tableName] || []) {
+      const incoming = main[sub.tableName] || [];
+      // 按行 id 原地更新 (而非删全部+重插)，保留行身份，使审计 diff 记为「修改」而非「删除+新增」。
+      // 仅更新确属本物理父行的 id；新版本行 (无既有子行) 或携带旧版本 id 的项一律按新增插入，避免误改其他版本。
+      const existing = await db(sub.tableName).where(sub.foreignKey, physicalId).select('id');
+      const existingIds = new Set(existing.map((r: any) => r.id));
+      const incomingIds = incoming.map((i: any) => i.id).filter((v: any) => v != null);
+      const toDelete = [...existingIds].filter((id) => !incomingIds.includes(id));
+      if (toDelete.length > 0) await db(sub.tableName).whereIn('id', toDelete).delete();
+      for (const item of incoming) {
         const row: Record<string, any> = { [sub.foreignKey]: physicalId };
         for (const f of sub.fields) {
           if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
           if (item[f.columnName] !== undefined) row[f.columnName] = item[f.columnName];
         }
-        await db(sub.tableName).insert(row);
+        if (item.id != null && existingIds.has(item.id)) {
+          await db(sub.tableName).where('id', item.id).update(row);
+        } else {
+          await db(sub.tableName).insert(row);
+        }
       }
     }
     for (const rel of meta.relations) {
