@@ -171,6 +171,7 @@ import { dataEngineApi } from '../../api/dataEngine';
 import { appState, workflowUserToRoleMap } from '../../store/app';
 import { getRoleLabel, getUserLabel } from '../../config/identity';
 import ChangeDiff from './ChangeDiff.vue';
+import { docStatusBadgeClass } from '../../utils/docStatus';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -199,13 +200,20 @@ const operatorLabel = computed(() =>
 );
 
 const macroStatus = computed(() => panorama.value?.macroStatus ?? null);
-const macroText = (s) => s === 99 ? '已通过' : (s === -99 ? '已驳回' : '审批中');
-const macroStatusLabel = computed(() => macroText(macroStatus.value));
-const macroStatusClass = computed(() =>
-  macroStatus.value === 99 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-    : macroStatus.value === -99 ? 'bg-rose-50 text-rose-700 border-rose-200'
-      : 'bg-amber-50 text-amber-700 border-amber-200'
+// 终态文案与单据生命周期规范一致（99 审批完结 / -99 取消）；在途回退「审批中」（实例列表无节点上下文）。
+const macroText = (s) => s === 99 ? '审批完结' : (s === -99 ? '取消' : '审批中');
+// 当前活跃节点名（panorama 中 status=ACTIVE 的节点），用于在途宏观状态的链感知文案。
+const activeNodeName = computed(() =>
+  (panorama.value?.nodes || []).find(n => n.status === 'ACTIVE')?.name || null
 );
+// 主徽章：在途显示当前审批链节点名（如「订单主管审批中」），与列表/版本历史/表单统一。
+const macroStatusLabel = computed(() => {
+  const s = macroStatus.value;
+  if (s === 99 || s === -99) return macroText(s);
+  return activeNodeName.value ? `${activeNodeName.value}中` : '审批中';
+});
+// 徽章配色复用共享规范（macro_status 1/99/-99 → progress/finalized/cancelled）。
+const macroStatusClass = computed(() => docStatusBadgeClass(macroStatus.value));
 
 const nodeStatusText = (s) => ({ ACTIVE: '审批中', PASSED: '已通过', INVALIDATED: '已作废', PENDING: '待处理' }[s] || s);
 const nodeStatusClass = (s) => ({

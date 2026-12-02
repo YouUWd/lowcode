@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r8：冻结单据「变更」入口落地，前后端改造完成，全量回归通过，见 §12）
+> 状态：**已实施并验证**（r9：单据状态显示规范化（链感知节点名）落地，前后端改造完成，全量回归通过，见 §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -139,6 +139,33 @@ WHERE status <> -99
 - **门禁**：`isFrozen = isVersioned && isEditMode && status∈{99,-99}`；`formLocked = readonly || (isFrozen && !changeMode)`。
   纯只读角色（无可写字段）「变更」按钮禁用；审批在途（`0<status<99`）不显示「变更」，沿用「审批在途」锁定提示。
 - **取消变更**：`cancelChange` 重新加载当前版本详情，丢弃副本上的全部编辑，回到冻结只读视图。
+
+### 4.4 单据状态显示规范化（r9，参考 Order 审批链设计）
+
+**状态值不变**（仍 `0` / 步骤序号 / `99` / `-99`，与 workflow `macro_status` 及审批链节点位置对齐）；
+规范化只作用于**显示层**：在途状态不再显示通用的「审批中·步骤N」，而是按**审批链节点名**渲染。
+
+| status | 规范文案 | 说明 |
+|---|---|---|
+| `0` | 草稿 | 可直接原地保存 |
+| `1` | **订单主管审批中** | 审批链第 1 个节点（Order 演示链） |
+| `2` | **财务审核中** | 审批链第 2 个节点 |
+| `(0,99)` 一般 | `<节点名>中` | 序号 N → 审批链第 N 个节点名；无链配置/超出链长度回退「审批中·步骤N」 |
+| `99` | 审批完结 | 归档冻结 |
+| `-99` | 取消 | 归档冻结（终态） |
+
+- **唯一来源**：`lumina-vue/src/utils/docStatus.js`（`DOC_STATUS` 常量 + `formatDocStatus` / `docStatusBadgeClass` /
+  `docStatusTone` / `chainNodeName`），全前端状态文案与徽章配色统一复用，**消除** `DynamicTable` / `VersionHistory`
+  各自重复的 `formatStatus`。徽章含暗色模式。
+- **链感知 composable**：`composables/useDocStatus.js` 接收 moduleId，自动经 `store/workflow.js` 的
+  `chainConfigState` + `ensureChainNodes`（按模块缓存、并发去重）拉取审批链节点（`GET /workflow/config/:moduleId`
+  的有序 `nodes[].name`），返回链感知 `formatStatus` / `badgeClass`。序号 N → `nodes[N-1].name`，与后端
+  `getActiveStepIndex`（`orderChainNodes` 同序）一致。
+- **统一接入**：列表 `DynamicTable`、版本历史 `VersionHistory`、表单 `DynamicForm`（冻结徽章/横幅、在途提示）
+  均走 composable；审批面板 `RecordApprovalPanel` 宏观徽章终态文案对齐（99 审批完结 / -99 取消），在途取
+  panorama `status=ACTIVE` 节点名显示「<节点名>中」，配色复用 `docStatusBadgeClass`。
+- **缓存刷新**：审批链设计器 `Designer` 发布配置后 `invalidateChainNodes` + `ensureChainNodes(force)`，
+  在途节点名即时刷新。非数值业务串（如 PAID）保留原样显示与通用语义徽章映射。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -288,7 +315,14 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化，全部通过）
+
+**r9（单据状态显示规范化，纯前端、状态值与后端零改动）**
+- 前端 `npm run build` exit 0；新增 `utils/docStatus.js` + `composables/useDocStatus.js` + store 审批链缓存；
+  `DynamicTable`/`VersionHistory` 移除重复 `formatStatus`，`DynamicForm`/`RecordApprovalPanel`/`Designer` 接入。
+- **状态规范化探针 15/15**（probe-status）：实拉 `GET /workflow/config/Order` 得有序节点「订单主管审批 → 财务审核」；
+  `formatDocStatus` 0→草稿、1→订单主管审批中、2→财务审核中、99→审批完结、-99→取消；无链/超链回退「审批中·步骤N」；
+  null→—、非数值串原样；色调/徽章（含暗色）/`chainNodeName`/常量逐项校验。序号→节点名与后端 `getActiveStepIndex` 同序。
 
 **r8（冻结单据「变更」入口，前端为主、后端零改动）**
 - 前端 `npm run build` exit 0；`DynamicForm` 冻结态只读锁定 + 「变更」解锁副本 + 完整单据提案；`index.vue` 保存后重挂载。

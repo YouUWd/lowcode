@@ -87,6 +87,7 @@ import { versionApi } from '../../api/version';
 import { appState } from '../../store/app';
 import { getUserLabel, getRoleLabel } from '../../config/identity';
 import DynamicForm from '../lowcode/DynamicForm.vue';
+import { useDocStatus } from '../../composables/useDocStatus';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -95,27 +96,13 @@ const props = defineProps({
 });
 const emit = defineEmits(['restored']);
 
+// 状态文案/徽章统一走共享规范（链感知：在途显示审批链节点名），与列表/表单一致。
+const { formatStatus, badgeClass: statusBadgeClass } = useDocStatus(() => props.moduleId);
+
 const loading = ref(false);
 const versions = ref([]);
 const viewing = ref(null);
 const restoring = ref(null);
-
-// 生命周期数值状态 → 文案 (0 草稿 / (0,99) 审批步骤 / 99 完结归档 / -99 取消归档)
-const formatStatus = (s) => {
-  const n = Number(s);
-  if (n === 0) return '草稿';
-  if (n === 99) return '审批完结';
-  if (n === -99) return '取消';
-  if (n > 0 && n < 99) return `审批中·步骤${n}`;
-  return '—';
-};
-const statusBadgeClass = (s) => {
-  const n = Number(s);
-  if (n === 99) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (n === -99) return 'bg-rose-50 text-rose-700 border-rose-200';
-  if (n > 0 && n < 99) return 'bg-amber-50 text-amber-700 border-amber-200';
-  return 'bg-slate-100 text-slate-600 border-slate-200';
-};
 // 仅非当前、且已定稿 (草稿 0 / 完结 99) 的版本可还原；在途/取消版本不可还原
 const canRestore = (v) => !v.isCurrent && (Number(v.status) === 0 || Number(v.status) === 99);
 

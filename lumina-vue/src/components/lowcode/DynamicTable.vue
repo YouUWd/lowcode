@@ -294,6 +294,8 @@ import {
 } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
 import { setLoading } from '../../store/app';
+import { useDocStatus } from '../../composables/useDocStatus';
+import { docStatusTone } from '../../utils/docStatus';
 
 const props = defineProps({
   moduleId: {
@@ -311,6 +313,9 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['create', 'edit', 'delete-success', 'update:moduleId']);
+
+// 单据状态规范化显示：在途按审批链节点名（如「订单主管审批中」），徽章配色统一。
+const { formatStatus, badgeClass: docBadgeClass } = useDocStatus(() => props.moduleId);
 
 const loading = ref(false);
 const metaData = ref({ mainTable: null, subTables: [], joinTables: [], relations: [] });
@@ -372,27 +377,11 @@ const getSubTableVisibleFields = (sub) => {
   return visible.length > 0 ? visible : sub.fields;
 };
 
-// 单据生命周期数值状态 → 文案 (0 草稿 / (0,99) 审批步骤 / 99 完结归档 / -99 取消归档)
-const formatStatus = (status) => {
-  if (status === null || status === undefined || status === '') return '-';
-  const n = Number(status);
-  if (Number.isNaN(n)) return status; // 非数值业务串原样显示
-  if (n === 0) return '草稿';
-  if (n === 99) return '审批完结';
-  if (n === -99) return '取消';
-  if (n > 0 && n < 99) return `审批中·步骤${n}`;
-  return status;
-};
+// 状态文案统一走 useDocStatus（链感知：在途显示审批链节点名），此处不再重复定义 formatStatus。
 
-// Map semantic status text to nice UI tags
+// 徽章配色：数值生命周期状态走共享规范；非数值业务串保留通用语义映射。
 const getStatusBadgeClass = (status) => {
-  const n = Number(status);
-  if (!Number.isNaN(n) && status !== null && status !== undefined && status !== '') {
-    if (n === 99) return 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50';
-    if (n === -99) return 'bg-rose-50 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 border border-rose-200/50';
-    if (n > 0 && n < 99) return 'bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border border-amber-200/50';
-    if (n === 0) return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200/50';
-  }
+  if (docStatusTone(status) !== 'unknown') return docBadgeClass(status);
   if (!status) return 'bg-slate-100 text-slate-600';
   const val = String(status).toUpperCase();
   if (['PAID', 'SUCCESS', 'APPROVED', 'ACTIVE', 'COMPLETED'].includes(val)) {

@@ -7,7 +7,7 @@
         <span>{{ readonly ? '查看' : (changeMode ? '变更' : (isEditMode ? '编辑' : '新建')) }}{{ metaData.name || '数据' }}</span>
         <span v-if="readonly && version !== null" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">版本 v{{ version }}</span>
         <span v-if="changeMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">变更副本 · 生成新版本</span>
-        <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">已归档冻结</span>
+        <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">{{ docStatusLabel }} · 已归档冻结</span>
       </h3>
       <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
         {{ formLocked ? '关闭' : '取消' }}
@@ -25,7 +25,7 @@
       <div v-if="isFrozen && !changeMode" class="flex items-start gap-2.5 bg-surface-container-low border border-outline-variant/40 rounded-xl px-4 py-3">
         <Lock class="w-4 h-4 text-outline mt-0.5 shrink-0" />
         <p class="text-xs text-on-surface-variant leading-relaxed">
-          该单据已归档冻结（status={{ docStatus }}），数据只读、不可直接修改。点击下方「变更」复刻当前版本
+          该单据已归档冻结（{{ docStatusLabel }}），数据只读、不可直接修改。点击下方「变更」复刻当前版本
           <span class="font-bold">v{{ currentVersionNo }}</span> 的数据，编辑保存后将生成新单据（新版本）。
         </p>
       </div>
@@ -274,7 +274,7 @@
           </button>
           <span v-if="isVersioned && isEditMode && !canDirectSave" class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
             <Link class="w-3.5 h-3.5" />
-            单据审批在途，暂不可编辑或重复发起
+            {{ docStatusLabel }}，暂不可编辑或重复发起
           </span>
           <button
             v-if="isEditMode"
@@ -306,6 +306,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
+import { useDocStatus } from '../../composables/useDocStatus';
 
 const props = defineProps({
   moduleId: {
@@ -370,6 +371,10 @@ const docStatus = computed(() => {
 });
 const canDirectSave = computed(() => !isVersioned.value || docStatus.value === 0);
 const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 99));
+
+// 状态文案规范化（链感知：在途显示审批链节点名），与列表/版本历史一致。
+const { formatStatus: formatDocStatusLabel } = useDocStatus(() => props.moduleId);
+const docStatusLabel = computed(() => formatDocStatusLabel(docStatus.value));
 
 // ---------- 冻结单据「变更」模式 ----------
 // 已归档冻结 (99 审批完结 / -99 取消) 的单据默认只读锁定；点击「变更」复刻当前版本数据进入

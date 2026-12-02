@@ -527,6 +527,7 @@ import {
 } from '../../config/identity';
 import { workflowApi } from '../../api/workflow';
 import { modulesState } from '../../store/modules';
+import { invalidateChainNodes, ensureChainNodes } from '../../store/workflow';
 
 // 设计器当前作用的模块 (取当前激活模块，缺省 Order 演示模块)
 const moduleId = computed(() => modulesState.activeModule?.id || 'Order');
@@ -819,6 +820,9 @@ const saveWorkflow = async () => {
   try {
     const payload = JSON.parse(JSON.stringify(nodes.value));
     await workflowApi.saveConfig(moduleId.value, payload);
+    // 审批链变更 → 失效并预热状态文案缓存，使列表/版本/表单的在途节点名即时刷新。
+    invalidateChainNodes(moduleId.value);
+    ensureChainNodes(moduleId.value, true);
     alert(`流程已发布到模块「${moduleId.value}」，共 ${payload.length} 个节点。新发起的审批将按此配置执行。`);
     await loadConfig();
   } catch (e) {
