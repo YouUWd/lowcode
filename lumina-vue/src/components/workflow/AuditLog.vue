@@ -25,16 +25,14 @@
           <span class="text-outline font-mono">ref:{{ b.refId }}</span>
         </div>
         <!-- 字段级明细 (流水账每一行) -->
-        <div v-if="b.changes.length" class="mt-2 space-y-1 bg-surface-container-low border border-outline-variant/20 rounded-lg p-2.5">
-          <div v-for="c in b.changes" :key="c.id" class="flex items-start gap-2 text-[11px]">
-            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
-            <span class="text-on-surface-variant font-medium shrink-0">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
-            <span class="flex items-center gap-1.5 flex-wrap font-mono min-w-0">
-              <span class="text-outline line-through break-all" :class="{ italic: c.masked }" title="原值">{{ fmtVal(c.before) }}</span>
-              <ArrowRight class="w-3 h-3 text-primary shrink-0" />
-              <span class="text-on-surface font-bold break-all" :class="{ 'italic text-outline': c.masked }" title="新值">{{ c.fieldName === 'deleted' ? '已删除' : fmtVal(c.newValue) }}</span>
-            </span>
-            <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline shrink-0">[{{ c.tableName }}#{{ c.recordId }}]</span>
+        <div v-if="b.changes.length" class="mt-2 space-y-2.5 bg-surface-container-low border border-outline-variant/20 rounded-lg p-2.5">
+          <div v-for="c in b.changes" :key="c.id" class="space-y-1">
+            <div class="flex items-center gap-2 text-[11px]">
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
+              <span class="text-on-surface-variant font-semibold">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
+              <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+            </div>
+            <BeforeAfter :before="c.before" :after="c.newValue" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" />
           </div>
         </div>
         <div v-else class="mt-1 text-[10px] text-outline italic">仅状态变迁，无字段变更</div>
@@ -45,11 +43,12 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue';
-import { RotateCw, User, ArrowRight } from 'lucide-vue-next';
+import { RotateCw, User } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -93,7 +92,6 @@ const load = async () => {
 const sourceText = (s) => ({ save: '保存', submit: '提交审批', approval: '审批', realtime_save: '实时保存', nature_switch: '性质切换' }[s] || s || '操作');
 const sourceBadge = (s) => ({ save: 'bg-slate-50 text-slate-600 border-slate-200', submit: 'bg-primary/10 text-primary border-primary/30', approval: 'bg-emerald-50 text-emerald-700 border-emerald-200' }[s] || 'bg-surface-container-low text-outline border-outline-variant/30');
 const dotClass = (s) => ({ save: 'border-slate-400', submit: 'border-primary', approval: 'border-emerald-500' }[s] || 'border-outline-variant');
-const fmtVal = (v) => (v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 const fmtTime = (t) => {
   if (!t) return '';
   const d = new Date(t);

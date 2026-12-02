@@ -25,16 +25,14 @@
         </div>
         <div class="p-3.5">
           <div v-if="!node.changes.length" class="text-[11px] text-outline italic">本节点无字段变更（仅状态流转）</div>
-          <div v-else class="space-y-2">
-            <div v-for="(c, ci) in node.changes" :key="ci" class="flex items-start gap-2 text-[11px]">
-              <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
-              <span class="text-on-surface-variant font-semibold shrink-0 min-w-[56px]">{{ fieldLabel(c) }}</span>
-              <span class="flex items-center gap-1.5 flex-wrap font-mono">
-                <span class="text-outline line-through">{{ fmtVal(c.before) }}</span>
-                <ArrowRight class="w-3 h-3 text-primary shrink-0" />
-                <span class="text-on-surface font-bold" :class="{ 'italic text-outline': c.masked }">{{ c.deleted ? '已删除' : fmtVal(c.after) }}</span>
+          <div v-else class="space-y-2.5">
+            <div v-for="(c, ci) in node.changes" :key="ci" class="space-y-1">
+              <div class="flex items-center gap-2 text-[11px]">
+                <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
+                <span class="text-on-surface-variant font-semibold">{{ fieldLabel(c) }}</span>
                 <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
-              </span>
+              </div>
+              <BeforeAfter :before="c.before" :after="c.after" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" />
             </div>
           </div>
           <div v-if="node.operator" class="mt-2.5 pt-2 border-t border-outline-variant/15 text-[10px] text-outline flex items-center gap-1">
@@ -48,13 +46,14 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue';
-import { RotateCw, User, GitBranch, ArrowRight, Send, CircleDot } from 'lucide-vue-next';
+import { RotateCw, User, GitBranch, Send, CircleDot } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { workflowApi } from '../../api/workflow';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -154,7 +153,6 @@ const load = async () => {
 };
 
 const fieldLabel = (c) => labelMap.value[`${c.tableName}.${c.fieldName}`] || (c.fieldName === 'deleted' ? '整行' : c.fieldName);
-const fmtVal = (v) => (v === null || v === undefined || v === '' ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 const fmtTime = (t) => {
   if (!t) return '';
   const d = new Date(t);
