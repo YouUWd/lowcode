@@ -27,12 +27,12 @@
           <div v-if="!node.changes.length" class="text-[11px] text-outline italic">本节点无字段变更（仅状态流转）</div>
           <div v-else class="space-y-2">
             <div v-for="(c, ci) in node.changes" :key="ci" class="flex items-start gap-2 text-[11px]">
-              <span class="text-on-surface-variant font-semibold shrink-0 min-w-[64px]">{{ fieldLabel(c) }}</span>
+              <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
+              <span class="text-on-surface-variant font-semibold shrink-0 min-w-[56px]">{{ fieldLabel(c) }}</span>
               <span class="flex items-center gap-1.5 flex-wrap font-mono">
                 <span class="text-outline line-through">{{ fmtVal(c.before) }}</span>
                 <ArrowRight class="w-3 h-3 text-primary shrink-0" />
-                <span class="text-on-surface font-bold" :class="{ 'italic text-outline': c.masked }">{{ c.deleted ? '删除' : fmtVal(c.after) }}</span>
-                <span v-if="c.before === null && !c.deleted" class="px-1 py-0.5 rounded bg-emerald-50 text-emerald-600 text-[9px] font-bold border border-emerald-200">新增</span>
+                <span class="text-on-surface font-bold" :class="{ 'italic text-outline': c.masked }">{{ c.deleted ? '已删除' : fmtVal(c.after) }}</span>
                 <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
               </span>
             </div>
@@ -54,6 +54,7 @@ import { workflowApi } from '../../api/workflow';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
+import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -136,7 +137,9 @@ const load = async () => {
     for (const f of flowMap.values()) {
       const nodes = [];
       for (const n of f.nodes.values()) {
-        const changes = [...n.changes.values()].filter(c => c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? ''));
+        const changes = [...n.changes.values()]
+          .filter(c => c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? ''))
+          .map(c => ({ ...c, changeType: classifyChange(c.before, c.deleted) }));
         nodes.push({ nodeName: n.nodeName, statusResult: n.statusResult, operator: n.operator, opTime: n.opTime, changes });
       }
       out.push({ key: f.key, nodes });

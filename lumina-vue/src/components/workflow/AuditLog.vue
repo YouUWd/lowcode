@@ -18,16 +18,18 @@
         </div>
         <div class="text-[10px] text-on-surface-variant mt-0.5 flex items-center gap-2">
           <span class="flex items-center gap-1"><User class="w-3 h-3" />{{ b.operator || '系统' }}</span>
-          <span v-if="b.status !== null && b.status !== undefined" class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="badgeClass(b.status)">
-            status → {{ formatStatus(b.status) }}
+          <span v-if="b.status !== null && b.status !== undefined" class="flex items-center gap-1">
+            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="changeTypeClass(b.statusType)">{{ changeTypeText(b.statusType) }}</span>
+            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold" :class="badgeClass(b.status)">status → {{ formatStatus(b.status) }}</span>
           </span>
           <span class="text-outline font-mono">ref:{{ b.refId }}</span>
         </div>
         <!-- 字段级明细 (流水账每一行) -->
         <div v-if="b.changes.length" class="mt-2 space-y-1 bg-surface-container-low border border-outline-variant/20 rounded-lg p-2.5">
           <div v-for="c in b.changes" :key="c.id" class="flex items-start gap-2 text-[11px]">
-            <span class="text-on-surface-variant font-medium shrink-0">{{ c.fieldName === 'deleted' ? '整行删除' : c.fieldName }}</span>
-            <span class="text-on-surface font-mono break-all" :class="{ 'text-outline italic': c.masked }">{{ c.fieldName === 'deleted' ? 'deleted' : fmtVal(c.newValue) }}</span>
+            <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
+            <span class="text-on-surface-variant font-medium shrink-0">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
+            <span class="text-on-surface font-mono break-all" :class="{ 'text-outline italic': c.masked }">{{ c.fieldName === 'deleted' ? '已删除' : fmtVal(c.newValue) }}</span>
             <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline shrink-0">[{{ c.tableName }}#{{ c.recordId }}]</span>
           </div>
         </div>
@@ -43,6 +45,7 @@ import { RotateCw, User } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
+import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -63,13 +66,15 @@ const load = async () => {
     const rows = await auditApi.getLog(props.moduleId, props.recordId, props.role);
     const list = Array.isArray(rows) ? rows : [];
     rootTable.value = list[0]?.rootTable || '';
+    // 回放历史值，为每条变更标注类型 (新增/删除/修改)
+    const annotated = annotateChangeTypes(list, rootTable.value);
     // 按 ref_id 批次分组，保持时间升序 (流水账)
     const map = new Map();
-    for (const e of list) {
+    for (const e of annotated) {
       const key = e.refId ?? `single-${e.id}`;
-      if (!map.has(key)) map.set(key, { refId: e.refId, source: e.source, label: e.label, operator: e.operator, opTime: e.opTime, status: null, changes: [] });
+      if (!map.has(key)) map.set(key, { refId: e.refId, source: e.source, label: e.label, operator: e.operator, opTime: e.opTime, status: null, statusType: null, changes: [] });
       const b = map.get(key);
-      if (e.fieldName === 'status') b.status = e.newValue;
+      if (e.fieldName === 'status') { b.status = e.newValue; b.statusType = e.changeType; }
       else b.changes.push(e);
     }
     batches.value = [...map.values()];
