@@ -14,7 +14,7 @@
               <X class="w-4 h-4" />
             </button>
           </div>
-          <!-- 分页签：① 操作流水 ② 审批节点 ③ 节点变动 ④ 版本历史 -->
+          <!-- 分页签：① 操作流水 ② 审批节点 ③ 节点变动 (版本切换在单据左上角) -->
           <div class="px-5 pt-3 flex items-center gap-1 border-b border-outline-variant/20 overflow-x-auto">
             <button
               v-for="t in tabs" :key="t.key"
@@ -26,8 +26,7 @@
           <div class="flex-1 overflow-y-auto p-5">
             <AuditLog v-if="activeTab === 'ledger'" :moduleId="moduleId" :recordId="recordId" :role="role" />
             <ApprovalNodeLog v-else-if="activeTab === 'node'" :moduleId="moduleId" :recordId="recordId" :role="role" />
-            <NodeChangeSummary v-else-if="activeTab === 'nodechange'" :moduleId="moduleId" :recordId="recordId" :role="role" />
-            <VersionHistory v-else :moduleId="moduleId" :recordId="recordId" :role="role" @restored="$emit('restored')" />
+            <NodeChangeSummary v-else :moduleId="moduleId" :recordId="recordId" :role="role" />
           </div>
         </div>
       </div>
@@ -41,22 +40,19 @@ import { ScrollText, X } from 'lucide-vue-next';
 import AuditLog from './AuditLog.vue';
 import ApprovalNodeLog from './ApprovalNodeLog.vue';
 import NodeChangeSummary from './NodeChangeSummary.vue';
-import VersionHistory from './VersionHistory.vue';
 
 defineProps({
   modelValue: { type: Boolean, default: false },
   moduleId: { type: String, required: true },
   recordId: { type: [String, Number], default: null },
   role: { type: String, default: 'viewer' },
-  businessNo: { type: String, default: '' },
 });
-defineEmits(['update:modelValue', 'restored']);
+defineEmits(['update:modelValue']);
 
 const tabs = [
   { key: 'ledger', label: '操作流水' },
   { key: 'node', label: '审批节点' },
   { key: 'nodechange', label: '节点变动' },
-  { key: 'version', label: '版本历史' },
 ];
 const activeTab = ref('ledger');
 </script>

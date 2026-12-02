@@ -16,17 +16,7 @@
             <span class="px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-variant/30 text-xs font-bold font-mono text-on-surface">
               {{ docNumber }}
             </span>
-            <div v-if="versions.length" class="relative">
-              <select
-                v-model="selectedVersionNo"
-                class="appearance-none pl-3 pr-8 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant/50 text-xs font-bold text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-              >
-                <option v-for="v in versions" :key="v.versionNo" :value="v.versionNo">
-                  v{{ v.versionNo }}{{ v.isCurrent ? '（当前）' : '' }} · {{ formatStatus(v.status) }}
-                </option>
-              </select>
-              <ChevronDown class="w-3.5 h-3.5 absolute right-2 top-1/2 -translate-y-1/2 text-outline pointer-events-none" />
-            </div>
+            <VersionSwitcher :versions="versions" :moduleId="moduleId" v-model="selectedVersionNo" />
           </div>
         </div>
         <!-- 中：标题 + 状态徽章 -->
@@ -68,8 +58,13 @@
     <!-- ===== 单据内容 (权限驱动编辑 / 分页签) ===== -->
     <div class="bg-surface rounded-2xl border border-outline-variant/30 shadow-sm p-6">
       <div v-if="viewingHistory" class="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-700 flex items-center gap-2">
-        <Lock class="w-3.5 h-3.5" />
-        正在查看历史版本 v{{ selectedVersionNo }}（只读）。切换回当前版本可继续编辑或审批。
+        <Lock class="w-3.5 h-3.5 shrink-0" />
+        <span>正在查看历史版本 v{{ selectedVersionNo }}（只读）。</span>
+        <button
+          type="button"
+          @click="selectedVersionNo = currentVersionNo"
+          class="ml-auto px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 font-bold transition-colors cursor-pointer shrink-0"
+        >回到当前版本 v{{ currentVersionNo }}</button>
       </div>
       <DynamicForm
         ref="formRef"
@@ -143,14 +138,12 @@
       </div>
     </div>
 
-    <!-- ===== 日志抽屉：变更对比 / 版本历史 / 操作日志 ===== -->
+    <!-- ===== 日志抽屉：操作流水 / 审批节点 / 节点变动 ===== -->
     <DocumentLogDrawer
       v-model="logOpen"
       :moduleId="moduleId"
       :recordId="recordId"
       :role="activeRole"
-      :businessNo="selectedBizNo"
-      @restored="onRestored"
     />
   </div>
 </template>
@@ -158,12 +151,13 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
 import {
-  ArrowLeft, ChevronDown, Calendar, UserCheck, FileText, Lock, Link,
+  ArrowLeft, Calendar, UserCheck, FileText, Lock, Link,
   Check, X, ScrollText, Save, Send, Copy,
 } from 'lucide-vue-next';
 import DynamicForm from '../lowcode/DynamicForm.vue';
 import ApprovalStepper from './ApprovalStepper.vue';
 import DocumentLogDrawer from './DocumentLogDrawer.vue';
+import VersionSwitcher from './VersionSwitcher.vue';
 import { dataEngineApi } from '../../api/dataEngine';
 import { workflowApi } from '../../api/workflow';
 import { versionApi } from '../../api/version';
@@ -368,13 +362,6 @@ const onSubmitApproval = async ({ mainTable, recordId, payload, isChange }) => {
   } catch (e) {
     alert(e.response?.data?.message || e.message);
   }
-};
-
-const onRestored = () => {
-  formKey.value++;
-  appState.refreshTrigger++;
-  loadAll();
-  emit('changed');
 };
 
 watch(() => [props.moduleId, props.recordId], () => {

@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r12：日志抽屉三类日志——操作人流水账 / 审批节点日志 / 审批节点区间变动汇总，新增单据级审批节点日志 API，见 §4.7 / §12）
+> 状态：**已实施并验证**（r13：日志抽屉移除版本历史页签（保留三类日志），版本浏览/切换移至单据左上角 VersionSwitcher，见 §4.6 / §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -195,8 +195,10 @@ WHERE status <> -99
 数据中心「单据视图」（`views/data/index.vue` record mode）由原「2/3 表单 + 右栏审批面板/版本历史」重构为
 **`components/workflow/DocumentView.vue`** 单页审批视图，参考用户提供的登记单截图布局：
 
-- **顶部头部**：返回 + 单据编号（主表 `*_no/*_code/*_number` 字段启发式，回退 `#id`）+ 版本下拉（`versionApi.listVersions`，
-  标注当前版本与状态）；居中标题（`模块名 + 登记单`）+ 状态徽章；右侧 meta（登记时间 / 当前审批人 / 事由）。
+- **顶部头部**：返回 + 单据编号（主表 `*_no/*_code/*_number` 字段启发式，回退 `#id`）+ **左上角版本切换器**（`VersionSwitcher.vue`，r13）；
+  居中标题（`模块名 + 登记单`）+ 状态徽章；右侧 meta（登记时间 / 当前审批人 / 事由）。
+  版本切换器为下拉面板，列出全部版本（`versionApi.listVersions`：版本号 + 状态徽章 + 当前标记 + 变更摘要 + 操作人/时间），
+  选中即切换表单显示版本（历史版本只读），查看历史时内容区横幅提供「回到当前版本」快捷按钮。
 - **审批节点 stepper**（`ApprovalStepper.vue`）：横向编号节点，数据取 `workflowApi.getPanorama(businessNo).nodes`——
   `PASSED` 绿色✓、`ACTIVE` 琥珀色当前编号、`INVALIDATED` 红色✗、`PENDING` 灰色；节点间连接线随通过态着色。
 - **单据内容（原表单样式，不切 tab）**：`DynamicForm` 新增 `embedded` 模式（隐藏自带标题栏/底部动作栏），
@@ -209,10 +211,10 @@ WHERE status <> -99
   点击调用 `POST /workflow/handle/:businessNo`（`handleTask` PASS/REJECT）——后端 `handlePass/handleReject` **只改任务态 →
   finalize/下一节点 → `syncVersionLifecycle` 改 `orders.status`**，**零业务数据写入**（r11 后端无改动）。办理后重挂载表单 +
   刷新 stepper/版本/日志。数据保存（编辑提案）与通过（推进 status）是**两个独立动作**，延续 r10「编辑与通过分离」语义。
-- **日志抽屉**（`DocumentLogDrawer.vue`，底部「日志」按钮开启）：四分页签——**操作流水 / 审批节点 / 节点变动 / 版本历史**，
-  前三类对应 r12 明确的三类日志（详见 §4.7），版本历史复用 `VersionHistory`（含还原）。
-- **提交审批/还原**：`DocumentView` 内部处理 `submit-approval`（prompt 事由 → `startProcess` UPDATE → 重挂载表单）与
-  版本还原回调，原 `index.vue` 的 `handleSubmitApproval/handleRestored` 逻辑下沉，列表返回时重挂载取最新数据。
+- **日志抽屉**（`DocumentLogDrawer.vue`，底部「日志」按钮开启）：**三分页签——操作流水 / 审批节点 / 节点变动**（r12 三类日志，详见 §4.7）。
+  r13 按用户要求**移除「版本历史」页签**，版本浏览/切换改由单据**左上角 `VersionSwitcher`** 承担（见顶部头部）。
+- **提交审批**：`DocumentView` 内部处理 `submit-approval`（prompt 事由 → `startProcess` UPDATE → 重挂载表单），
+  原 `index.vue` 的 `handleSubmitApproval` 逻辑下沉，列表返回时重挂载取最新数据。（r13 移除版本历史页签后，前端不再提供版本还原入口；后端 restore 接口保留。）
 - **附带修复**：`DynamicForm` 审批编辑横幅模板使用 `badgeClass(docStatus)` 但脚本未解构（r10 潜在运行时未定义），
   补 `useDocStatus` 解构 `badgeClass`（移除摘要卡后该修复仍必要，横幅在审批中编辑态渲染）。
 
@@ -234,7 +236,8 @@ WHERE status <> -99
   （`save/submit→发起提交`，`X-编辑/通过/驳回→节点 X`）聚合每个节点的**净变更**（首 before / 末 after，净未变更丢弃）；
   每节点一张卡片列出 `字段：旧值 → 新值`（新增标「新增」、删除标「删除」、脱敏 `***`）+ 节点 status 结果。
   多版本按实例分段（`SAVE-/DEL-` 基线归入首个流程）。
-- **④ 版本历史**：复用 `VersionHistory`（orders 版本行 + data_change_log 推导，含还原）。
+- **版本浏览/切换（r13 移出抽屉）**：原「版本历史」页签按用户要求移除，改由单据**左上角 `VersionSwitcher.vue`** 下拉切换版本
+  （列出 `versionApi.listVersions`：版本号/状态/当前标记/变更摘要/操作人/时间；历史版本只读，横幅可「回到当前版本」）。
 
 > 数据源分工：**①③ 源于业务库 `data_change_log`**（字段级 + status），**② 源于配置库 `sys_approval_log`**（流程动作）；
 > ③ 的「上一节点值」由回放 `data_change_log` 的运行值推导（只存新值，旧值靠回放重建），脱敏一致性由 `getLog` 已脱敏值保证。
@@ -390,7 +393,14 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器，全部通过）
+
+**r13（日志去版本历史 + 左上角版本切换器，纯前端）**
+- 前端 `npm run build` exit 0；新增 `VersionSwitcher.vue`（左上角下拉版本切换器）；`DocumentLogDrawer` 移除「版本历史」页签 → 三页签（操作流水/审批节点/节点变动）；
+  `DocumentView` 头部接入 `VersionSwitcher`、历史版本横幅加「回到当前版本」、移除 `@restored/onRestored` 与 `ChevronDown` 死引用。
+- 三个改动/新增 SFC 经 Vite dev 转换均 **200 无编译错误**；无 `VersionHistory/onRestored/ChevronDown` 残留引用。
+- 版本切换链路：`VersionSwitcher` 选中 → `selectedVersionNo` 变更 → 历史版本 `readonly` 重挂载表单；order3（v1/v2 均 99）可互切、order6（仅 v1 当前）切换器显示「当前」。
+- 按用户要求前端不再提供版本还原入口（后端 restore 接口保留）；未污染预览库。
 
 **r12（日志抽屉三类日志，前端 + 一个后端只读 API）**
 - 双端 `npm run build` exit 0；新增 `ApprovalNodeLog.vue` / `NodeChangeSummary.vue`，重写 `AuditLog.vue`（字段级流水账）/ `DocumentLogDrawer.vue`（四页签）；
