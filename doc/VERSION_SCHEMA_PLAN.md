@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r11：单据审批视图 UI 重构——顶部审批节点 stepper + 分页签内容 + 底部通过/驳回/日志抽屉，纯前端、后端零改动，见 §4.6 / §12）
+> 状态：**已实施并验证**（r11：单据审批视图 UI 重构——顶部审批节点 stepper + 原样式表单内容（不切 tab）+ 底部通过/驳回/日志抽屉，纯前端、后端零改动，见 §4.6 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -199,9 +199,10 @@ WHERE status <> -99
   标注当前版本与状态）；居中标题（`模块名 + 登记单`）+ 状态徽章；右侧 meta（登记时间 / 当前审批人 / 事由）。
 - **审批节点 stepper**（`ApprovalStepper.vue`）：横向编号节点，数据取 `workflowApi.getPanorama(businessNo).nodes`——
   `PASSED` 绿色✓、`ACTIVE` 琥珀色当前编号、`INVALIDATED` 红色✗、`PENDING` 灰色；节点间连接线随通过态着色。
-- **分页签内容**：`DynamicForm` 新增 `embedded` 模式（隐藏自带标题栏/底部动作栏）+ 摘要卡（图标 + 主表前 4 字段概览 +
-  关联标签徽章 + 状态徽章）+ 带计数分页签（基本信息 / 各可编辑子表 / 各 N:M 关联）。**编辑性仍由角色字段权限驱动**
-  （`effectiveRole` / `formLocked` / `isFieldWritable` 原逻辑保留，不强制只读）；查看历史版本时 `readonly` 只读。
+- **单据内容（原表单样式，不切 tab）**：`DynamicForm` 新增 `embedded` 模式（隐藏自带标题栏/底部动作栏），
+  表单主体**沿用原有堆叠样式**——主表字段 → 关联参考 → 各子表明细 → 各 N:M 关联，一次性平铺可滚动填写。
+  **编辑性仍由角色字段权限驱动**（`effectiveRole` / `formLocked` / `isFieldWritable` 原逻辑保留，不强制只读）；查看历史版本时 `readonly` 只读。
+  > 用户反馈修正：r11 初版曾加「摘要卡 + 带计数分页签」，按用户要求「表单填写用原来的样式，不要切 tab」已移除分页签与摘要卡，恢复原堆叠表单。
 - **底部操作栏**（右对齐，sticky）：`[数据保存动作]`（来自 `DynamicForm` 暴露的 `bottomActions`，权限/状态驱动：
   变更 / 保存变更 / 保存修改（待下一节点确认）/ 提交变更审批 / 验证并保存）+ **`[通过]`（绿）/`[驳回]`（红）** + **`[日志]`**。
 - **通过/驳回与业务数据变更无关**：仅当当前工作流身份可办理待办任务（`canHandle`，管理员放行 + 指派对象精确匹配）时显示；
@@ -214,8 +215,8 @@ WHERE status <> -99
   展示 status 变迁徽章 + 字段级 `new_value` 明细，按 `X-Role` 脱敏）。
 - **提交审批/还原**：`DocumentView` 内部处理 `submit-approval`（prompt 事由 → `startProcess` UPDATE → 重挂载表单）与
   版本还原回调，原 `index.vue` 的 `handleSubmitApproval/handleRestored` 逻辑下沉，列表返回时重挂载取最新数据。
-- **附带修复**：`DynamicForm` 模板使用 `badgeClass(docStatus)` 但脚本未解构（r10 审批编辑横幅潜在运行时未定义），
-  r11 摘要卡常驻渲染会触发，故补 `useDocStatus` 解构 `badgeClass`。
+- **附带修复**：`DynamicForm` 审批编辑横幅模板使用 `badgeClass(docStatus)` 但脚本未解构（r10 潜在运行时未定义），
+  补 `useDocStatus` 解构 `badgeClass`（移除摘要卡后该修复仍必要，横幅在审批中编辑态渲染）。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -369,7 +370,8 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 
 **r11（单据审批视图 UI，纯前端、后端零改动）**
 - 前端 `npm run build` exit 0；新增 `DocumentView.vue` / `ApprovalStepper.vue` / `DocumentLogDrawer.vue` / `AuditLog.vue` / `api/audit.js`；
-  `DynamicForm` 增 `embedded` 模式 + 摘要卡 + 分页签 + `bottomActions/statusHint` 暴露 + `badgeClass` 解构修复；`index.vue` record mode 接入 `DocumentView`。
+  `DynamicForm` 增 `embedded` 模式 + `bottomActions/statusHint` 暴露 + `badgeClass` 解构修复，表单主体沿用原堆叠样式；`index.vue` record mode 接入 `DocumentView`。
+  按用户反馈「表单填写用原来的样式，不要切 tab」移除初版的摘要卡与带计数分页签（日志抽屉的三分页签保留）。
 - 六个新增/改动 SFC 经 Vite dev 转换均 **200 无编译错误**；生产构建 3426 模块转换通过。
 - **只读契约核验（不污染预览库，order6 ORDER-001 用户在途单据）**：
   `GET /workflow/instances?...recordId=6` → 实例 `macroStatus=1`、activeNodes=[财务审核]；

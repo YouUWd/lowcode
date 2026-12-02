@@ -46,45 +46,6 @@
         </p>
       </div>
 
-      <!-- 摘要卡 (参考登记单 UI：图标 + 关键字段概览 + 关联标签徽章) -->
-      <div class="rounded-xl border border-outline-variant/30 bg-surface-container-low/50 p-4 flex items-start gap-4">
-        <div class="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-          <FileText class="w-5 h-5" />
-        </div>
-        <div class="flex-1 min-w-0 space-y-2">
-          <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
-            <div v-for="field in summaryFields" :key="field.columnName" class="flex items-center gap-1.5 text-xs">
-              <span class="text-outline">{{ field.label }}:</span>
-              <span class="font-bold text-on-surface font-mono truncate max-w-[180px]">{{ summaryValue(field) }}</span>
-            </div>
-            <span class="px-2 py-0.5 rounded border text-[10px] font-bold" :class="badgeClass(docStatus)">
-              {{ changeMode ? '变更中' : (approvalEditMode ? (currentNodeName || docStatusLabel) : docStatusLabel) }}
-            </span>
-          </div>
-          <div v-if="summaryRelations.length" class="flex flex-wrap items-center gap-2">
-            <template v-for="rel in summaryRelations" :key="rel.label">
-              <span v-for="(item, i) in rel.items" :key="rel.label + i" class="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold">{{ item }}</span>
-            </template>
-          </div>
-        </div>
-      </div>
-
-      <!-- 分页签栏 (带计数) -->
-      <div class="flex items-center gap-1 border-b border-outline-variant/25 overflow-x-auto">
-        <button
-          v-for="t in formTabs" :key="t.key"
-          type="button"
-          @click="activeTab = t.key"
-          class="px-4 py-2.5 text-xs font-bold whitespace-nowrap border-b-2 -mb-px transition-colors cursor-pointer flex items-center gap-1.5"
-          :class="activeTab === t.key ? 'text-primary border-primary' : 'text-on-surface-variant border-transparent hover:text-on-surface'"
-        >
-          {{ t.label }}
-          <span v-if="t.count !== null" class="px-1.5 py-0.5 rounded-full text-[9px] font-bold" :class="activeTab === t.key ? 'bg-primary/15 text-primary' : 'bg-surface-container-high text-outline'">{{ t.count }}</span>
-        </button>
-      </div>
-
-      <!-- Tab: 基本信息 (主表 + 关联参考) -->
-      <div v-show="activeTab === 'main'" class="space-y-6">
       <!-- 1. Main Table Fields Group -->
       <div class="space-y-4">
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
@@ -164,10 +125,9 @@
           </div>
         </div>
       </div>
-      </div><!-- /Tab 基本信息 -->
 
       <!-- 3. SUB Tables Group (1:N One-to-Many cascade items; N:M 中间表不在此编辑) -->
-      <div v-for="sub in editableSubTables" :key="sub.tableName" v-show="activeTab === 'sub:' + sub.tableName" class="space-y-4">
+      <div v-for="sub in editableSubTables" :key="sub.tableName" class="space-y-4">
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
             {{ sub.tableNameLabel || sub.tableName }} 明细列表 (1:N 一对多子表)
@@ -229,7 +189,7 @@
       </div>
 
       <!-- 4. N:M RELATION Group (Tags or Junction table relations) -->
-      <div v-for="rel in metaData.relations" :key="rel.rightTable" v-show="activeTab === 'rel:' + rel.rightTable" class="space-y-4">
+      <div v-for="rel in metaData.relations" :key="rel.rightTable" class="space-y-4">
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
           {{ rel.rightTableLabel || rel.name }} 关联 (N:M 多对多)
         </h4>
@@ -883,34 +843,6 @@ const saveApprovalEdit = async () => {
   } finally {
     submitting.value = false;
   }
-};
-
-// ---------- 分页签布局 (参考外部对象登记单 UI) ----------
-// 基本信息 (主表 + 关联参考) / 各可编辑子表 (带计数) / 各多对多关联 (带计数)。
-const activeTab = ref('main');
-const formTabs = computed(() => {
-  const tabs = [{ key: 'main', label: '基本信息', count: null }];
-  editableSubTables.value.forEach(s => tabs.push({
-    key: `sub:${s.tableName}`, label: s.tableNameLabel || s.tableName,
-    count: (formData.value[s.tableName] || []).length,
-  }));
-  (metaData.value.relations || []).forEach(r => tabs.push({
-    key: `rel:${r.rightTable}`, label: r.rightTableLabel || r.name,
-    count: (formData.value[r.rightTable] || []).length,
-  }));
-  return tabs;
-});
-// 摘要卡：主表前若干业务字段 (只读概览) + 关联标签徽章。
-const summaryFields = computed(() => mainTableFields.value.slice(0, 4));
-const summaryRelations = computed(() =>
-  (metaData.value.relations || []).map(r => ({
-    label: r.rightTableLabel || r.name,
-    items: (formData.value[r.rightTable] || []).map(x => x[r.displayField || 'name'] || x.name || x.id),
-  })).filter(r => r.items.length)
-);
-const summaryValue = (field) => {
-  const v = formData.value[metaData.value.mainTable?.tableName]?.[field.columnName];
-  return (v === null || v === undefined || v === '') ? '—' : v;
 };
 
 // ---------- 嵌入模式：暴露给外层底部动作栏的数据保存动作 ----------
