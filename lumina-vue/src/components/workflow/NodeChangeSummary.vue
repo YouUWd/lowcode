@@ -120,10 +120,21 @@ const load = async () => {
       node.opTime = e.opTime || node.opTime;
       if (e.fieldName === 'status') { node.statusResult = e.newValue; continue; }
       const isMain = e.tableName === rootTable.value;
-      const key = isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
-      const before = running.has(key) ? running.get(key) : null;
       const deleted = e.fieldName === 'deleted';
+      const key = isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
       const after = deleted ? null : e.newValue;
+      let before;
+      if (deleted) {
+        // 删除行：由运行值重建被删行字段快照作原值 (与操作流水 annotateChangeTypes 一致)，并清除该行运行值
+        const prefix = isMain ? 'main:' : `${e.tableName}:${e.recordId}:`;
+        const snap = {};
+        for (const [k, v] of running) if (k.startsWith(prefix) && v !== null && v !== undefined) snap[k.slice(prefix.length)] = v;
+        before = Object.keys(snap).length ? snap : null;
+        for (const k of [...running.keys()]) if (k.startsWith(prefix)) running.delete(k);
+      } else {
+        before = running.has(key) ? running.get(key) : null;
+        running.set(key, after);
+      }
       const ck = `${e.tableName}:${e.recordId}:${e.fieldName}`;
       if (!node.changes.has(ck)) {
         node.changes.set(ck, { tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName, before, after, deleted, masked: !!e.masked });
@@ -131,7 +142,6 @@ const load = async () => {
         const c = node.changes.get(ck);
         c.after = after; c.deleted = deleted; c.masked = c.masked || !!e.masked;
       }
-      running.set(key, after);
     }
     // 整理：丢弃净未变更 (before===after 且非脱敏)，Map → 数组保持顺序
     const out = [];

@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r24：修复订单明细修改总是删除+新增——applyProposal 子表按行 id 原地更新 + logDiff 子表按行 id 匹配，改价等记为字段「修改」，见 §4.7 / §12）
+> 状态：**已实施并验证**（r25：节点变动删除行重建原值快照（与操作流水一致）；端到端测试验证明细改价=修改、加行=新增、删行=删除（含原值），操作流水与节点变动一致，见 §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -431,7 +431,16 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试，全部通过）
+
+**r25（节点变动删除行原值快照 + 端到端测试验证，前端）**
+- 数据重置：应用户要求停 API → 删 business.db（重启自动按 init_business.sql 重新种子化：3 草稿订单 + 明细/标签，审计清零）→ 清 config.db 工作流运行时（instance/task/log，保留 chain_config）→ 重启。
+- `NodeChangeSummary` 删除行原值修复：`deleted`  entry 的 `before` 由运行值按 `表:行:` 前缀重建被删行字段快照（与操作流水 `annotateChangeTypes` 一致），并清除该行运行值；此前删除行原值显示 `null`。
+- 前端 `npm run build` exit 0；`NodeChangeSummary` dev 转换 200。
+- **端到端测试（live API，探针已精确清理）**：建单含 2 明细（衣服/400、鞋子/300）→ 提交进审批 → 审批中编辑①改价 400→100 ②加行帽子/50 ③删行鞋子。
+  - **操作流水**：`[修改] price 400→100`、`[新增] 帽子 product_name/qty/price`、`[删除] 鞋子 {product_name,qty,price}`。
+  - **节点变动**：发起提交=明细新增；订单主管审批=`[修改] price 400→100`、`[新增] 帽子`、`[删除] 鞋子 {content}`（原值快照已显示）。两视图一致。
+  - 探针 1 单 + 2 明细 + 16 日志行 + 实例/任务/日志已停 API 事务删除，orders 复原 3、change_log 0、instances 0。
 
 **r24（订单明细修改不再删除+新增——子表按行 id 原地更新与 diff，后端）**
 - 现象：编辑订单明细（如改价）在操作流水里总是「删除整行 + 新增整行」，而非字段「修改」。
