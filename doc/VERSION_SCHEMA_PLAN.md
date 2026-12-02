@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r19：修复空字符串 "" 删除线不可见——引号字形靠上，改用显式横线叠在引号高度处（BeforeAfter.vue），见 §4.7 / §12）
+> 状态：**已实施并验证**（r20：操作流水以操作人分区、status 视为普通字段成行记录操作人；空字符串 "" 移除删除线（BeforeAfter.vue），见 §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -223,14 +223,15 @@ WHERE status <> -99
 按用户要求，日志抽屉至少包含三类日志，分别由独立组件渲染（均监听 `refreshTrigger` 刷新、按 `X-Role` 脱敏）：
 
 - **① 操作人流水账（`AuditLog.vue`，页签「操作流水」）**：基于 **`data_change_log`** 的字段级流水。
-  调 `GET /api/audit/:moduleId/:recordId/log`（裸数组，id 升序），按 `ref_id` 批次分组、**时间升序**展示：
-  每批头部为 `label + source 徽章 + 操作人 + op_time + status 变迁徽章（r16 含原状态→新状态）+ ref_id`，下挂该批每个字段行
-  **`[变更类型徽章] table.field：原值 → 新值`**（删除行记 `deleted`，脱敏字段斜体 `***`）。即「谁、何时、做了什么动作、把哪些字段从什么改成什么」。
+  调 `GET /api/audit/:moduleId/:recordId/log`（裸数组，id 升序）。**r20：以操作人分区**（`operatorId` 优先、其次操作人名、系统兜底），
+  分区头为 `操作人 + 变更条数`，区内每条字段变更按时间升序展示：`[变更类型徽章] 字段名 [表#行] + source 徽章 + label + op_time`，下挂缩进的
+  **`原值 → 新值` chip**（删除行记 `deleted`，脱敏斜体 `***`）。**status 视为普通字段**（同样成行、归到操作人名下，值用规范化文案显示节点名）。
+  即「谁、何时、做了什么动作、把哪些字段从什么改成什么」，每个字段变更都记录操作人。
   **r15：每条变更（含 status）标注变更类型——新增/删除/修改**（判定见下方共用工具）。
   **r16：字段行展示原值（before）→新值**（原值由 `annotateChangeTypes` 回放得到；新增原值为 `—`，删除行原值为被删行字段快照）。
   **r17：原值/新值改用高对比 chip**（共用 `BeforeAfter.vue`）——原值玫红底删除线、新值翠绿底加粗。
   **r18：chip 行相对字段行缩进（左侧竖线引导）；去掉「原值/新值」文字标签（箭头已表意）；`null` 显示 `null`、空字符串显示 `""`，二者区分。**
-  **r19：空字符串 `""` 的删除线改用显式横线叠在引号高度处（`top-[30%]`），修复引号字形靠上导致 CSS `line-through` 落在引号下方而看不见的问题。**
+  **r19→r20：空字符串 `""` 不再加删除线**（r19 曾用显式横线修复引号字形靠上导致 `line-through` 看不见的问题；r20 按用户要求直接移除 `""` 的删除线，普通值仍保留 `line-through`）。
 - **② 审批节点日志（`ApprovalNodeLog.vue`，页签「审批节点」）**：基于 **`sys_approval_log`**（配置库）。
   新增 `GET /api/workflow/record-log/:moduleId/:recordId`（`WorkflowService.getRecordApprovalLog`）——
   跨该单据**所有流程实例（含历史版本）**汇总节点动作，按 id 升序返回 `{id, businessNo, nodeName, action, operator, comment, time, isSystem, macroStatus}`。
@@ -261,9 +262,9 @@ WHERE status <> -99
 > **原值**玫红底（`bg-rose-100`）+ 删除线、**新值**翠绿底（`bg-emerald-100`）+ 加粗，中间箭头连接；
 > **r18：去掉「原值/新值」文字标签（箭头已表意）；chip 行相对字段行缩进（`ml-4 pl-4 border-l-2` 左侧竖线引导）**；
 > **空值与空白字符串区分：`null`/`undefined` 显示 `null`（新增原值中性斜体 chip）、空字符串显示 `""`**；删除的新值用玫红 chip 显示「已删除」，脱敏值斜体。
-> **r19：空字符串 `""` 的引号字形靠上，CSS `line-through` 画在中线会落在引号下方而看不见**——故空字符串原值 chip 改用一条显式横线
-> （`absolute left-1 right-1 top-[30%] h-[1.5px] bg-rose-500/80`）叠在引号高度处，确保删除线可见；普通值仍用 `line-through`。
-> 字段名/类型徽章独占一行、chip 缩进另起一行，层级与对比更醒目。
+> **r19→r20：空字符串 `""` 不加删除线**（r19 曾因引号字形靠上、`line-through` 落在引号下方而改用显式横线；r20 按用户要求直接移除 `""` 的删除线，
+> 仅以玫红 chip 显示 `""`；普通值仍用 `line-through`）。字段名/类型徽章独占一行、chip 缩进另起一行，层级与对比更醒目。
+> **r20：操作流水以操作人分区**（`AuditLog.vue` 由按 `ref_id` 批次分组改为按操作人分组），**status 视为普通字段**成行展示并归到操作人名下。
 
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
@@ -416,7 +417,15 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段，全部通过）
+
+**r20（操作流水以操作人分区 + status 视为普通字段 + "" 去删除线，纯前端）**
+- `AuditLog.vue` 由按 `ref_id` 批次分组改为**按操作人分区**（`operatorId` 优先、其次操作人名、系统兜底；分区按首条变更时间升序，组内 id 升序）；
+  分区头 `操作人 + 变更条数`，每条字段变更行含 `类型徽章 + 字段名 + source 徽章 + label + op_time`，下挂缩进 BeforeAfter chip。
+- **status 视为普通字段**：不再作批次头特殊徽章，而是成行展示（`beforeVal/afterVal` 对 status 用 `formatStatus` 规范化文案，null 仍 null），同样记录操作人。
+- `BeforeAfter.vue` 移除 r19 的显式横线叠层，**空字符串 `""` 不再加删除线**（`isEmptyBefore` 时省略 `line-through`），普通值仍保留删除线。
+- 前端 `npm run build` exit 0；两 SFC dev 转换 200；AuditLog 无 `batches/dotClass/badgeClass/statusBefore` 残留。
+- **order6 回放核验**：单操作人分区「系统管理员」10 条变更，status 成行（`null→1` 新增、`1→2` 修改）与 remark/tag_id 等按时间 interleaved；`remark ""→加急` 原值 `""` 无删除线。未污染预览库。
 
 **r19（空字符串 "" 删除线可见性修复，纯前端）**
 - 现象：`""` 原值 chip 的删除线看不见。根因：双引号字形位于行盒上部，CSS `line-through` 画在中线（x-height 中部）落在引号下方，未穿过引号；普通文本（如「加急」）不受影响。
