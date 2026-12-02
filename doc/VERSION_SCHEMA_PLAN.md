@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r10：审批中编辑（当前节点审批人可编辑在途表单）落地，前后端改造完成，全量回归通过，见 §12）
+> 状态：**已实施并验证**（r11：单据审批视图 UI 重构——顶部审批节点 stepper + 分页签内容 + 底部通过/驳回/日志抽屉，纯前端、后端零改动，见 §4.6 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -190,6 +190,33 @@ WHERE status <> -99
   `ChangeDiff` 监听 `refreshTrigger` 刷新对比（baseline→更新后 payload，无漂移）；审批面板同步刷新。
 - **生命周期不变**：编辑只在在途工作版本行上改值，status 仍由审批推进（§4.2）；终审 99 归档保留全部编辑。
 
+### 4.6 单据审批视图 UI（r11，参考外部对象登记单，纯前端）
+
+数据中心「单据视图」（`views/data/index.vue` record mode）由原「2/3 表单 + 右栏审批面板/版本历史」重构为
+**`components/workflow/DocumentView.vue`** 单页审批视图，参考用户提供的登记单截图布局：
+
+- **顶部头部**：返回 + 单据编号（主表 `*_no/*_code/*_number` 字段启发式，回退 `#id`）+ 版本下拉（`versionApi.listVersions`，
+  标注当前版本与状态）；居中标题（`模块名 + 登记单`）+ 状态徽章；右侧 meta（登记时间 / 当前审批人 / 事由）。
+- **审批节点 stepper**（`ApprovalStepper.vue`）：横向编号节点，数据取 `workflowApi.getPanorama(businessNo).nodes`——
+  `PASSED` 绿色✓、`ACTIVE` 琥珀色当前编号、`INVALIDATED` 红色✗、`PENDING` 灰色；节点间连接线随通过态着色。
+- **分页签内容**：`DynamicForm` 新增 `embedded` 模式（隐藏自带标题栏/底部动作栏）+ 摘要卡（图标 + 主表前 4 字段概览 +
+  关联标签徽章 + 状态徽章）+ 带计数分页签（基本信息 / 各可编辑子表 / 各 N:M 关联）。**编辑性仍由角色字段权限驱动**
+  （`effectiveRole` / `formLocked` / `isFieldWritable` 原逻辑保留，不强制只读）；查看历史版本时 `readonly` 只读。
+- **底部操作栏**（右对齐，sticky）：`[数据保存动作]`（来自 `DynamicForm` 暴露的 `bottomActions`，权限/状态驱动：
+  变更 / 保存变更 / 保存修改（待下一节点确认）/ 提交变更审批 / 验证并保存）+ **`[通过]`（绿）/`[驳回]`（红）** + **`[日志]`**。
+- **通过/驳回与业务数据变更无关**：仅当当前工作流身份可办理待办任务（`canHandle`，管理员放行 + 指派对象精确匹配）时显示；
+  点击调用 `POST /workflow/handle/:businessNo`（`handleTask` PASS/REJECT）——后端 `handlePass/handleReject` **只改任务态 →
+  finalize/下一节点 → `syncVersionLifecycle` 改 `orders.status`**，**零业务数据写入**（r11 后端无改动）。办理后重挂载表单 +
+  刷新 stepper/版本/日志。数据保存（编辑提案）与通过（推进 status）是**两个独立动作**，延续 r10「编辑与通过分离」语义。
+- **日志抽屉**（`DocumentLogDrawer.vue`，底部「日志」按钮开启）：三分页签——
+  **变更对比**（复用 `ChangeDiff`，baseline→payload）/ **版本历史**（复用 `VersionHistory`，含还原）/
+  **操作日志**（新增 `AuditLog.vue` + `api/audit.js`，`GET /audit/:moduleId/:recordId/status-summary` 按 `ref_id` 聚合批次，
+  展示 status 变迁徽章 + 字段级 `new_value` 明细，按 `X-Role` 脱敏）。
+- **提交审批/还原**：`DocumentView` 内部处理 `submit-approval`（prompt 事由 → `startProcess` UPDATE → 重挂载表单）与
+  版本还原回调，原 `index.vue` 的 `handleSubmitApproval/handleRestored` 逻辑下沉，列表返回时重挂载取最新数据。
+- **附带修复**：`DynamicForm` 模板使用 `badgeClass(docStatus)` 但脚本未解构（r10 审批编辑横幅潜在运行时未定义），
+  r11 摘要卡常驻渲染会触发，故补 `useDocStatus` 解构 `badgeClass`。
+
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
 用户提供 MySQL DDL，SQLite 适配：`json→TEXT`（JSON 序列化值）、`datetime(3)→ISO 毫秒文本`、`bigint→INTEGER`。
@@ -338,7 +365,20 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI，全部通过）
+
+**r11（单据审批视图 UI，纯前端、后端零改动）**
+- 前端 `npm run build` exit 0；新增 `DocumentView.vue` / `ApprovalStepper.vue` / `DocumentLogDrawer.vue` / `AuditLog.vue` / `api/audit.js`；
+  `DynamicForm` 增 `embedded` 模式 + 摘要卡 + 分页签 + `bottomActions/statusHint` 暴露 + `badgeClass` 解构修复；`index.vue` record mode 接入 `DocumentView`。
+- 六个新增/改动 SFC 经 Vite dev 转换均 **200 无编译错误**；生产构建 3426 模块转换通过。
+- **只读契约核验（不污染预览库，order6 ORDER-001 用户在途单据）**：
+  `GET /workflow/instances?...recordId=6` → 实例 `macroStatus=1`、activeNodes=[财务审核]；
+  `GET /workflow/panorama/:bizNo` → nodes=[订单主管审批 PASSED, 财务审核 ACTIVE]、tasks=[node1 PASS, node2 PENDING/finance_reviewer]（stepper 数据源）；
+  `GET /document/Order/6/versions` → v1 status=2 isCurrent=true（版本下拉）；
+  `GET /audit/Order/6/status-summary`（X-Role admin）→ statusHistory=[1 提交, 2 订单主管审批-通过] + batches（审计抽屉）。
+- **通过/驳回 status-only 复核**：r11 未改后端；`handlePass/handleReject` 仅推进任务态与 `orders.status`（r10 探针 19/19 已证），
+  前端 `handleTask` 仅调 `POST /workflow/handle/:businessNo`，审批动作不写业务数据；编辑提案（`bottomActions`）与通过分离。
+- 未创建探针记录，用户预览库保持原样（order6 已由用户在预览中推进至财务审核节点 status=2）。
 
 **r10（审批中编辑，前后端）**
 - 双端 `npm run build` exit 0；新增 `POST /workflow/proposal/:businessNo` + `useApprovalEdit.js`；

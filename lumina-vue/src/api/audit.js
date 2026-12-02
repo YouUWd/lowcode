@@ -1,0 +1,17 @@
+import client from './client';
+
+export const auditApi = {
+  /** 字段级完整审计日志 (按变更先后)，按角色脱敏 */
+  getLog(moduleId, recordId, role) {
+    return client.get(`/audit/${moduleId}/${recordId}/log`, {
+      headers: role ? { 'X-Role': role } : {},
+    });
+  },
+
+  /** 基于 status 的汇总日志 (statusHistory + 按 ref_id 聚合批次) */
+  getStatusSummary(moduleId, recordId, role) {
+    return client.get(`/audit/${moduleId}/${recordId}/status-summary`, {
+      headers: role ? { 'X-Role': role } : {},
+    });
+  },
+};
