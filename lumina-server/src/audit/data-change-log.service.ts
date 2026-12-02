@@ -54,7 +54,12 @@ export class DataChangeLogService {
       return out;
     }
     const role = await this.configDb('role').where({ code }).first();
-    if (role) out.role_id = role.id;
+    if (role) {
+      out.role_id = role.id;
+      // 角色码 → 该角色的代表人员 (sys_user.role_code)，使审计仍记录到具体操作人
+      const rep = await this.configDb('sys_user').where({ role_code: code }).first();
+      if (rep) out.operator_id = rep.id;
+    }
     return out;
   }
 

@@ -19,12 +19,14 @@ export class WorkflowTaskPayload {
   taskId: number;
   action: 'PASS' | 'REJECT';
   comment?: string;
-  userId: string;
+  userId: string;        // 路由/鉴权身份 (工作流模拟器)
+  operator?: string;     // 审计/展示操作人 (数据中心当前人员)；缺省回退 userId
 }
 
 export class WorkflowProposalPayload {
   payload: Record<string, any>;
-  userId: string;
+  userId: string;        // 路由/鉴权身份 (工作流模拟器)
+  operator?: string;     // 审计/展示操作人 (数据中心当前人员)；缺省回退 userId
   comment?: string;
 }
 
@@ -177,11 +179,11 @@ export class WorkflowService {
         .where({ id: data.taskId })
         .update({ status: data.action });
 
-      // 2. 写日志
+      // 2. 写日志 (操作人取数据中心身份 operator，鉴权仍用 userId)
       await trx('sys_approval_log').insert({
         business_no: businessNo,
         action_type: data.action.toLowerCase(),
-        operator: data.userId,
+        operator: data.operator ?? data.userId,
         node_name: nodeConfig.node_name,
         comment: data.comment || (data.action === 'PASS' ? '审批通过' : '审批驳回'),
       });
@@ -226,9 +228,9 @@ export class WorkflowService {
     const nodeConfig = await this.configDb('sys_approval_chain_config').where({ id: authorizedTask.node_id }).first();
     const label = nodeConfig?.node_name ? `${nodeConfig.node_name}-编辑` : '审批编辑';
 
-    // 1. 应用编辑到工作版本行 + 字段级审计 (业务库)
+    // 1. 应用编辑到工作版本行 + 字段级审计 (业务库)。审计操作人取数据中心身份 operator，鉴权仍用 userId
     await this.versionService.applyInFlightEdit(businessNo, data.payload || {}, {
-      operatorCode: data.userId, label, refId: businessNo,
+      operatorCode: data.operator ?? data.userId, label, refId: businessNo,
     });
 
     // 2. 合并更新实例 payload (提案)，使审批对比 (baseline→payload) 与下一节点所见一致
@@ -237,11 +239,11 @@ export class WorkflowService {
     await this.configDb('sys_approval_instance').where({ business_no: businessNo })
       .update({ payload: JSON.stringify(merged), updated_at: this.configDb.fn.now() });
 
-    // 3. 流转日志 (系统编辑动作，便于追溯)
+    // 3. 流转日志 (系统编辑动作，便于追溯)。操作人取数据中心身份 operator
     await this.configDb('sys_approval_log').insert({
       business_no: businessNo,
       action_type: 'edit',
-      operator: data.userId,
+      operator: data.operator ?? data.userId,
       node_name: nodeConfig?.node_name || null,
       comment: data.comment || '审批中编辑表单',
     });

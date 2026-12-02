@@ -808,8 +808,8 @@ const handleSubmit = async () => {
   }
   submitting.value = true;
   try {
-    // Cascade Save (仅提交权限允许且非脱敏的字段)
-    const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value);
+    // Cascade Save (仅提交权限允许且非脱敏的字段)。X-Role=effectiveRole 鉴权；X-Operator=数据中心当前人员 审计
+    const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value, appState.currentUser);
     if (res !== undefined && res !== null) {
       alert('保存成功');
       emit('save-success', res);
@@ -842,8 +842,9 @@ const saveApprovalEdit = async () => {
     const payload = { ...mainFields };
     editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
     metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
-    const operator = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
-    await workflowApi.updateProposal(approvalBusinessNo.value, payload, operator);
+    // userId=工作流身份 (鉴权/路由)；operator=数据中心当前人员 (审计/展示操作人)
+    const routingUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
+    await workflowApi.updateProposal(approvalBusinessNo.value, payload, routingUser, undefined, appState.currentUser);
     alert('修改已保存，将待下一节点审批人确认。');
     await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
     appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文

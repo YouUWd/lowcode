@@ -190,9 +190,12 @@ const versions = ref([]);
 const selectedVersionNo = ref(null);
 const handling = ref(false);
 
+// 路由/鉴权身份 (工作流模拟器)：决定能否办理审批任务
 const operator = computed(() =>
   appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole
 );
+// 审计/展示操作人 (数据中心当前人员)：保存/提交/审批统一记为该身份，不混用工作流模拟器
+const auditOperator = computed(() => appState.currentUser);
 
 // ---------- 头部 ----------
 const moduleTitle = computed(() => `${meta.value?.name || mainTableName.value || '单据'}登记单`);
@@ -274,7 +277,7 @@ const handleTask = async (task, action, comment) => {
   handling.value = true;
   try {
     await workflowApi.handleTask(selectedBizNo.value, {
-      taskId: task.id, action, comment, userId: operator.value,
+      taskId: task.id, action, comment, userId: operator.value, operator: auditOperator.value,
     });
     await loadApproval();
     await loadVersions();
@@ -349,7 +352,7 @@ const onSubmitApproval = async ({ mainTable, recordId, payload, isChange }) => {
       actionType: 'UPDATE',
       reason: reason || '业务数据变更申请',
       payload,
-      submitterId: operator.value,
+      submitterId: auditOperator.value,   // 提交人 = 数据中心当前人员 (审计统一)
     });
     alert(isChange
       ? '已基于当前版本生成新单据（新版本）并提交审批，原归档版本保持不变。'

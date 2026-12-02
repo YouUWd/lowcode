@@ -55,8 +55,8 @@ export const workflowApi = {
   /**
    * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点)
    */
-  updateProposal(businessNo, payload, userId, comment) {
-    return client.post(`/workflow/proposal/${businessNo}`, { payload, userId, comment });
+  updateProposal(businessNo, payload, userId, comment, operator) {
+    return client.post(`/workflow/proposal/${businessNo}`, { payload, userId, comment, operator });
   },
 
   /**

@@ -435,7 +435,7 @@ export class EngineService {
   /**
    * 事务性一键级联保存记录（包含列级权限校验、一对多物理覆盖及多对多同步）
    */
-  async saveModuleRecord(moduleId: string, data: any, roleCode: string) {
+  async saveModuleRecord(moduleId: string, data: any, roleCode: string, auditOperator?: string) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -630,7 +630,7 @@ export class EngineService {
         try {
           const auditAfter = await this.changeLogService.snapshot(meta, mainRecordId);
           await this.changeLogService.logDiff(meta, logicalId, auditBefore, auditAfter, mainRecordId, {
-            operatorCode: roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
+            operatorCode: auditOperator ?? roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
           });
         } catch (e) {
           console.warn(`[Audit] 直接保存变更日志写入失败 (不影响保存): ${(e as Error).message}`);

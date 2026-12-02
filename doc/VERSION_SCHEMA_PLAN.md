@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r21：修复切换到订单编辑员后登记单一直刷新——effectiveRole watcher 改为仅重载字段权限，消除 formData 清空引发的角色翻转死循环，见 §4.6 / §12）
+> 状态：**已实施并验证**（r22：操作流水操作人统一为数据中心当前身份（保存/提交/审批，审计与路由身份解耦）；流水按操作人分区内再按同一次操作(ref_id+op_time)分批合并字段，见 §4.6 / §4.7 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -180,6 +180,12 @@ WHERE status <> -99
   **r21 死循环修复**：`watch(effectiveRole)` 改为**仅重载字段权限**（`reloadPermissions`），不再走完整 `loadMetadataAndPermissions`。
   后者会先同步清空 `formData`（`status→null`→`docStatus 0`→`inFlight false`），使 `effectiveRole` 在 `approvalRole` 与 `activeRole` 间翻转、
   反复触发该 watcher，造成「切换到订单编辑员后登记单一直刷新」（审批在途单据 + 非 admin 数据中心角色时 `effectiveRole` 两分支不同才会振荡；admin 两分支同为 admin 故被掩盖）。
+- **审计操作人统一为数据中心身份（r22）**：`effectiveRole`/工作流身份只用于**权限校验与审批路由**；**审计/展示操作人**统一取数据中心当前人员 `appState.currentUser`。
+  - 保存：前端 `dataEngine.save(..., operator=currentUser)` 发 `X-Operator` 头；后端 `saveModuleRecord(..., auditOperator)` 审计 `operatorCode = auditOperator ?? roleCode`（`X-Role` 仍鉴权）。
+  - 提交：`startProcess.submitterId = currentUser`（提交人即数据中心人员）。
+  - 审批/审批中编辑：`WorkflowTaskPayload`/`WorkflowProposalPayload` 新增 `operator` 字段（数据中心人员），`sys_approval_log.operator` 与 `applyInFlightEdit.operatorCode` 取 `operator ?? userId`；**鉴权仍用 `userId`（工作流身份）**，`approvalCtx` 读最近日志 operator 自动带入审计。
+  - `resolveIdentity` 增强：角色码亦解析为该角色代表人员（`sys_user.role_code`），使任何角色码路径都记录到具体 `operator_id`。
+  - 注：审批中心（`workflow/Detail`、`workflow/index`、`RecordApprovalPanel`）仍以工作流身份操作，属另一上下文，未纳入本次统一。
 - **审批角色编辑权限**：`order_manager` / `finance_reviewer` 业务字段授予 **读+改+增=7**（系统/生命周期列仍只读 4），
   使功能开箱可用；`database.service.ensureApproverEditPermission` 幂等迁移 + `init_config.sql` 种子同步。
   `order_operator`（经办人）保持只读 4。
@@ -227,9 +233,11 @@ WHERE status <> -99
 
 - **① 操作人流水账（`AuditLog.vue`，页签「操作流水」）**：基于 **`data_change_log`** 的字段级流水。
   调 `GET /api/audit/:moduleId/:recordId/log`（裸数组，id 升序）。**r20：以操作人分区**（`operatorId` 优先、其次操作人名、系统兜底），
-  分区头为 `操作人 + 变更条数`，区内每条字段变更按时间升序展示：`[变更类型徽章] 字段名 [表#行] + source 徽章 + label + op_time`，下挂缩进的
-  **`原值 → 新值` chip**（删除行记 `deleted`，脱敏斜体 `***`）。**status 视为普通字段**（同样成行、归到操作人名下，值用规范化文案显示节点名）。
-  即「谁、何时、做了什么动作、把哪些字段从什么改成什么」，每个字段变更都记录操作人。
+  分区头为 `操作人 + 变更条数 + 操作次数`。**r22：区内再按「同一次操作」分批**（批次键 = `ref_id + op_time`，同批字段共享 `op_time`）——
+  同一次保存/审批的多个字段（含新增）合并到一个批次块（块头 `source 徽章 + label + op_time`），不同时间的变更即便同 `ref_id` 仍分开。
+  批内每条字段变更：`[变更类型徽章] 字段名 [表#行]`，下挂缩进的 **`原值 → 新值` chip**（删除行记 `deleted`，脱敏斜体 `***`）。
+  **status 视为普通字段**（同样成行、归到操作人名下，值用规范化文案显示节点名）。即「谁、何时、做了什么动作、把哪些字段从什么改成什么」。
+  **r22：操作人统一取数据中心当前身份**（见 §4.6），保存/提交/审批不再混用工作流模拟器身份。
   **r15：每条变更（含 status）标注变更类型——新增/删除/修改**（判定见下方共用工具）。
   **r16：字段行展示原值（before）→新值**（原值由 `annotateChangeTypes` 回放得到；新增原值为 `—`，删除行原值为被删行字段快照）。
   **r17：原值/新值改用高对比 chip**（共用 `BeforeAfter.vue`）——原值玫红底删除线、新值翠绿底加粗。
@@ -420,7 +428,16 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并，全部通过）
+
+**r22（操作流水操作人统一为数据中心身份 + 同一次操作字段合并，前后端）**
+- **操作人统一**：审计/展示操作人取数据中心当前人员 `appState.currentUser`，与权限/路由身份（`effectiveRole`/工作流身份）解耦。
+  后端：`saveModuleRecord` 增 `auditOperator`（`X-Operator` 头）；`WorkflowTaskPayload`/`WorkflowProposalPayload` 增 `operator`，`sys_approval_log.operator`/`applyInFlightEdit.operatorCode` 取 `operator ?? userId`（鉴权仍 `userId`）；`resolveIdentity` 角色码→代表人员。
+  前端：`dataEngine.save` 发 `X-Operator`；`DocumentView` `auditOperator=currentUser` 用于 submit/approve；`DynamicForm` 保存/审批中编辑传 `currentUser`。
+- **批次合并**：`AuditLog` 操作人分区内再按 `ref_id + op_time` 分批，同一次操作字段（含新增）合并一块、不同时间分开；分区头显示「N 条变更 · M 次操作」。
+- 后端 `npm run build` exit 0、前端 `npm run build` exit 0；改动 SFC/JS dev 转换 200；API 重启加载新 dist。
+- **探针核验（已精确清理）**：`X-Role=admin`+`X-Operator=order_editor` 保存 → 审计 `operator_id=2 / 订单编辑员`；`X-Operator=editor`（角色码）→ 回退解析亦 `operator_id=2`。探针 2 单 + 8 日志行已停 API 事务删除，orders 复原 5 行、order6(ORDER-001) 完好。
+- **分组仿真（order6 实数据）**：单操作人分区下 8 次操作批次，save 批 4 字段合并、submit/通过各 1 status、各编辑批按 op_time 分开。未污染预览库。
 
 **r21（切换到订单编辑员后登记单一直刷新——死循环修复，纯前端）**
 - 现象：数据中心角色切到「订单编辑员」(editor) 后，审批在途单据表单持续刷新。

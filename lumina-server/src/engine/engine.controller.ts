@@ -62,13 +62,15 @@ export class EngineController {
     @Param('moduleId') moduleId: string,
     @Body() payload: SavePayload,
     @Headers('X-Role') roleHeader?: string,
+    @Headers('X-Operator') operatorHeader?: string,
   ) {
     const roleCode = roleHeader || 'viewer';
     if (!payload || !payload.data) {
       throw new BadRequestException('保存的数据不能为空');
     }
     try {
-      const savedId = await this.engineService.saveModuleRecord(moduleId, payload.data, roleCode);
+      // X-Role 用于权限校验；X-Operator (数据中心当前人员) 用于审计操作人，缺省回退角色
+      const savedId = await this.engineService.saveModuleRecord(moduleId, payload.data, roleCode, operatorHeader);
       return {
         code: 200,
         message: 'success',
