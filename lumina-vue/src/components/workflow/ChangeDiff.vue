@@ -76,6 +76,7 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { FileDiff, RotateCw, AlertTriangle } from 'lucide-vue-next';
 import { workflowApi } from '../../api/workflow';
+import { appState } from '../../store/app';
 
 const props = defineProps({
   businessNo: { type: String, default: '' },
@@ -115,6 +116,8 @@ const driftLabels = computed(() => {
 const fmt = (v) => (v === null || v === undefined || v === '' ? '—' : v);
 
 watch(() => [props.businessNo, props.role], load);
+// 审批中编辑保存后 (refreshTrigger++) 提案已更新，刷新对比 (businessNo 不变也重载)
+watch(() => appState.refreshTrigger, load);
 onMounted(load);
 
 defineExpose({ reload: load });

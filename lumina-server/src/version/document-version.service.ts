@@ -263,6 +263,38 @@ export class DocumentVersionService {
     }
   }
 
+  /**
+   * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途提案 → 应用到工作版本行 (主表+明细+标签)，
+   * 字段级审计 (source=approval、label=节点名-编辑)。**不推进节点、不改 status**，编辑后的值待下一节点确认。
+   * 调用方 (WorkflowService) 已完成「当前节点指派对象」鉴权，并随后合并更新实例 payload。
+   */
+  async applyInFlightEdit(businessNo: string, payload: any, ctx: { operatorCode: string; label: string; refId: string }): Promise<any> {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance) throw new NotFoundException(`流程实例不存在: ${businessNo}`);
+    const meta = await this.getMeta(instance.module_id);
+    if (!this.engineService.isVersioned(meta)) throw new BadRequestException('非版本化模块不支持审批中编辑');
+    const logicalId = instance.target_record_id;
+    if (!logicalId) throw new BadRequestException('流程缺少目标单据');
+    const work = await this.workingRow(meta, logicalId);
+    if (!work) throw new NotFoundException(`工作版本行不存在: ${logicalId}`);
+    const st = Number(work.status);
+    if (!(st > 0 && st < STATUS_FINALIZED)) throw new BadRequestException('单据不在审批在途状态，无法编辑');
+
+    const before = await this.changeLog.snapshot(meta, work.id);
+    await this.businessDb.transaction(async (trx) => {
+      await this.applyProposal(meta, work.id, payload, trx);
+    });
+    // 仅记录字段级 diff (status 未变，不写 status 日志)
+    try {
+      const after = await this.changeLog.snapshot(meta, work.id);
+      await this.changeLog.logDiff(meta, logicalId, before, after, work.id, {
+        operatorCode: ctx.operatorCode, source: 'approval', refId: ctx.refId, label: ctx.label,
+      });
+    } catch (e) { console.warn(`[Audit] 审批中编辑日志写入失败 (不影响编辑): ${(e as Error).message}`); }
+    console.log(`[Version] ${meta.mainTable.tableName}#${logicalId} 审批中编辑 v${work.version} (status=${st} 不变)`);
+    return { logicalId, physicalId: work.id, version: work.version, status: st };
+  }
+
   /** 审批在途：推进工作版本行 status 到当前审批步骤，并记录 status 变迁 */
   async advanceStatus(businessNo: string, stepStatus: number): Promise<void> {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();

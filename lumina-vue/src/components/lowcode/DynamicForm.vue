@@ -4,9 +4,10 @@
     <div class="border-b border-outline-variant/35 pb-5 mb-6 flex items-center justify-between">
       <h3 class="text-lg font-bold text-on-surface flex items-center gap-2 font-headline">
         <FileText class="text-primary w-5 h-5" />
-        <span>{{ readonly ? '查看' : (changeMode ? '变更' : (isEditMode ? '编辑' : '新建')) }}{{ metaData.name || '数据' }}</span>
+        <span>{{ readonly ? '查看' : (changeMode ? '变更' : (approvalEditMode ? '审批编辑' : (isEditMode ? '编辑' : '新建'))) }}{{ metaData.name || '数据' }}</span>
         <span v-if="readonly && version !== null" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">版本 v{{ version }}</span>
         <span v-if="changeMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">变更副本 · 生成新版本</span>
+        <span v-else-if="approvalEditMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">{{ docStatusLabel }} · 可编辑</span>
         <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">{{ docStatusLabel }} · 已归档冻结</span>
       </h3>
       <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
@@ -34,6 +35,14 @@
         <Copy class="w-4 h-4 text-primary mt-0.5 shrink-0" />
         <p class="text-xs text-on-surface-variant leading-relaxed">
           正在基于当前版本 <span class="font-bold text-primary">v{{ currentVersionNo }}</span> 创建变更副本。编辑后保存将生成新版本并提交审批，原归档版本保持不变。
+        </p>
+      </div>
+      <!-- 审批中编辑提示：当前审批节点相关人员可编辑，保存待下一节点确认 -->
+      <div v-if="approvalEditMode" class="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+        <Link class="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          单据处于 <span class="font-bold text-amber-700">{{ currentNodeName || docStatusLabel }}</span>。您是当前审批节点的相关人员且有编辑权限，
+          可直接修改表单；点击「保存修改」更新审批提案（不推进节点），修改后的值将待下一节点审批人确认。
         </p>
       </div>
 
@@ -263,7 +272,32 @@
           </button>
         </template>
 
-        <!-- 常规 (草稿 / 新建) -->
+        <!-- 审批中编辑 (当前审批节点相关人员 + 有编辑权限)：保存修改更新提案，待下一节点确认 -->
+        <template v-else-if="approvalEditMode">
+          <span class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
+            <Link class="w-3.5 h-3.5" />
+            {{ currentNodeName || docStatusLabel }}：您可编辑，保存后待下一节点确认
+          </span>
+          <button
+            type="button"
+            @click="$emit('cancel')"
+            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
+          >
+            关闭
+          </button>
+          <button
+            type="button"
+            @click="saveApprovalEdit"
+            :disabled="submitting || !hasAnyWritableField"
+            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title="保存修改更新审批提案，不推进节点，待下一节点审批人确认"
+          >
+            <Save class="w-4 h-4" />
+            <span>{{ submitting ? '保存中…' : '保存修改（待下一节点确认）' }}</span>
+          </button>
+        </template>
+
+        <!-- 常规 (草稿 / 新建 / 审批在途只读) -->
         <template v-else>
           <button
             type="button"
@@ -307,6 +341,9 @@ import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from '
 import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
 import { useDocStatus } from '../../composables/useDocStatus';
+import { useApprovalEdit } from '../../composables/useApprovalEdit';
+import { workflowApi } from '../../api/workflow';
+import { appState } from '../../store/app';
 
 const props = defineProps({
   moduleId: {
@@ -376,6 +413,20 @@ const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value
 const { formatStatus: formatDocStatusLabel } = useDocStatus(() => props.moduleId);
 const docStatusLabel = computed(() => formatDocStatusLabel(docStatus.value));
 
+// ---------- 审批中编辑 ----------
+// 审批在途 (0<status<99) 时，当前审批节点的相关人员 (工作流身份可办理待办任务) 若有编辑权限，
+// 可编辑在途表单；保存更新提案 (工作版本行 + 实例 payload)，不推进节点，待下一节点确认。
+const { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, reloadApproval } =
+  useApprovalEdit(() => props.moduleId, () => props.recordId);
+const inFlight = computed(() =>
+  isVersioned.value && isEditMode.value && docStatus.value > 0 && docStatus.value < 99
+);
+// 审批中编辑模式下，字段权限取当前工作流角色 (审批角色已授予编辑权限)；否则取数据中心角色。
+const effectiveRole = computed(() =>
+  (inFlight.value && approvalEditable.value) ? approvalRole.value : props.activeRole
+);
+const approvalEditMode = computed(() => inFlight.value && approvalEditable.value);
+
 // ---------- 冻结单据「变更」模式 ----------
 // 已归档冻结 (99 审批完结 / -99 取消) 的单据默认只读锁定；点击「变更」复刻当前版本数据进入
 // 可编辑的变更副本，保存后提交审批生成新版本 (老归档版本保持不变)。
@@ -383,8 +434,10 @@ const changeMode = ref(false);
 const isFrozen = computed(() =>
   isVersioned.value && isEditMode.value && (docStatus.value === 99 || docStatus.value === -99)
 );
-// 表单整体锁定：只读查看 / 冻结且未进入变更模式
-const formLocked = computed(() => props.readonly || (isFrozen.value && !changeMode.value));
+// 表单整体锁定：只读查看 / 冻结且未进入变更模式 / 审批在途且非当前节点可编辑人员
+const formLocked = computed(() =>
+  props.readonly || (isFrozen.value && !changeMode.value) || (inFlight.value && !approvalEditable.value)
+);
 const currentVersionNo = computed(() => formData.value[metaData.value.mainTable?.tableName]?.version ?? null);
 
 const startChange = () => { changeMode.value = true; };
@@ -426,7 +479,7 @@ const isFieldWritable = (tableName, columnName, itemId = null) => {
   if (isVersioned.value && tableName === metaData.value.mainTable?.tableName && VERSION_SYSTEM_COLUMNS.includes(columnName)) {
     return false;
   }
-  if (props.activeRole === 'admin') return true;
+  if (effectiveRole.value === 'admin') return true;
   
   // Find permission record in loaded rolePermissions
   const tablePerm = rolePermissions.value.find(t => t.tableName === tableName);
@@ -448,7 +501,7 @@ const isFieldWritable = (tableName, columnName, itemId = null) => {
 
 // 当前角色在本表单中是否拥有任何可写字段 (viewer 等纯只读角色禁止提交)
 const hasAnyWritableField = computed(() => {
-  if (props.activeRole === 'admin') return true;
+  if (effectiveRole.value === 'admin') return true;
   const tables = [metaData.value.mainTable, ...editableSubTables.value].filter(Boolean);
   return tables.some(t => {
     const tp = rolePermissions.value.find(x => x.tableName === t.tableName);
@@ -470,8 +523,8 @@ const loadMetadataAndPermissions = async () => {
       metaData.value = metaRes;
     }
 
-    // 2. Load role bitmask permissions from admin configurations endpoint
-    const permRes = await clientGetPermissions(props.moduleId, props.activeRole);
+    // 2. Load role bitmask permissions (审批中编辑取当前工作流角色，否则数据中心角色)
+    const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
     if (permRes) {
       rolePermissions.value = permRes;
     }
@@ -553,7 +606,7 @@ const loadRecordDetails = async () => {
     });
 
 
-    const res = await dataEngineApi.query(props.moduleId, payload, props.activeRole);
+    const res = await dataEngineApi.query(props.moduleId, payload, effectiveRole.value);
     if (res) {
       // Merge values into formData
       Object.keys(res).forEach(key => {
@@ -570,7 +623,7 @@ const loadRecordDetails = async () => {
 const loadRelationOptions = async (tableName) => {
   loadingRelationOptions[tableName] = true;
   try {
-    const res = await dataEngineApi.getRelationOptions(props.moduleId, tableName, props.activeRole);
+    const res = await dataEngineApi.getRelationOptions(props.moduleId, tableName, effectiveRole.value);
     relationOptions[tableName] = Array.isArray(res) ? res : [];
   } catch (err) {
     console.warn(`加载关系选项失败 [${tableName}]:`, err);
@@ -741,13 +794,45 @@ const handleSubmit = async () => {
   submitting.value = true;
   try {
     // Cascade Save (仅提交权限允许且非脱敏的字段)
-    const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), props.activeRole);
+    const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value);
     if (res !== undefined && res !== null) {
       alert('保存成功');
       emit('save-success', res);
     }
   } catch (err) {
     // Show validation error returned by backend
+    alert(err.response?.data?.message || '保存失败，请检查填写内容。');
+  } finally {
+    submitting.value = false;
+  }
+};
+
+// 审批中编辑保存：当前审批节点人员修改在途表单 → 更新提案 (工作版本行 + 实例 payload)，
+// 不推进节点、不离开表单，编辑后的值待下一节点审批人确认 (随后在审批面板「通过」流转)。
+const saveApprovalEdit = async () => {
+  if (!hasAnyWritableField.value) {
+    alert('当前身份在本模块没有任何可写字段，无法编辑。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) { alert(requiredError); return; }
+  if (!approvalBusinessNo.value) { alert('未找到在途审批流程，无法保存编辑。'); return; }
+  submitting.value = true;
+  try {
+    // 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (与变更副本一致，避免丢字段)
+    const full = buildSavePayload();
+    const main = metaData.value.mainTable;
+    const mainFields = { ...(full[main.tableName] || {}) };
+    delete mainFields.id;
+    const payload = { ...mainFields };
+    editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
+    metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+    const operator = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
+    await workflowApi.updateProposal(approvalBusinessNo.value, payload, operator);
+    alert('修改已保存，将待下一节点审批人确认。');
+    await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
+    appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文
+  } catch (err) {
     alert(err.response?.data?.message || '保存失败，请检查填写内容。');
   } finally {
     submitting.value = false;
@@ -762,7 +847,8 @@ watch(() => props.recordId, () => {
   loadMetadataAndPermissions();
 });
 
-watch(() => props.activeRole, () => {
+// 有效角色变化 (数据中心角色切换 / 进入或退出审批中编辑) → 重新加载字段权限
+watch(effectiveRole, () => {
   loadMetadataAndPermissions();
 });
 

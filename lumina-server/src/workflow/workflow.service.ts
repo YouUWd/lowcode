@@ -22,6 +22,12 @@ export class WorkflowTaskPayload {
   userId: string;
 }
 
+export class WorkflowProposalPayload {
+  payload: Record<string, any>;
+  userId: string;
+  comment?: string;
+}
+
 export class WorkflowConfigPayload {
   nodes: any[];
 }
@@ -195,6 +201,53 @@ export class WorkflowService {
       await trx.rollback();
       throw error;
     }
+  }
+
+  /**
+   * 审批中编辑：当前审批节点的相关人员 (有编辑权限) 修改在途表单。
+   * 鉴权——操作者须为当前某个待办任务的指派对象 (或管理员)；随后将编辑应用到工作版本行 + 审计，
+   * 并合并更新实例 payload (提案)。**不推进节点**，编辑后的值待下一节点确认。
+   */
+  async updateProposal(businessNo: string, data: WorkflowProposalPayload) {
+    const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
+    if (!instance || instance.macro_status !== 1) {
+      throw new BadRequestException('该流程未在审批中，无法编辑');
+    }
+    const pending = await this.configDb('sys_approval_task').where({ business_no: businessNo, status: 'PENDING' });
+    if (pending.length === 0) throw new BadRequestException('当前无待办审批任务，无法编辑');
+
+    // 身份鉴权：操作者须为当前待办节点的指派对象 (或管理员)
+    const { role, user } = await this.identityService.normalizeOperator(data.userId);
+    const authorizedTask = pending.find((t: any) =>
+      !t.assignee || role === 'admin' || (t.assignee_type === 'user' ? t.assignee === user : t.assignee === role)
+    );
+    if (!authorizedTask) throw new ForbiddenException('仅当前审批节点的相关人员可编辑该单据');
+
+    const nodeConfig = await this.configDb('sys_approval_chain_config').where({ id: authorizedTask.node_id }).first();
+    const label = nodeConfig?.node_name ? `${nodeConfig.node_name}-编辑` : '审批编辑';
+
+    // 1. 应用编辑到工作版本行 + 字段级审计 (业务库)
+    await this.versionService.applyInFlightEdit(businessNo, data.payload || {}, {
+      operatorCode: data.userId, label, refId: businessNo,
+    });
+
+    // 2. 合并更新实例 payload (提案)，使审批对比 (baseline→payload) 与下一节点所见一致
+    const existing = safeJsonParse(instance.payload, {});
+    const merged = { ...existing, ...(data.payload || {}) };
+    await this.configDb('sys_approval_instance').where({ business_no: businessNo })
+      .update({ payload: JSON.stringify(merged), updated_at: this.configDb.fn.now() });
+
+    // 3. 流转日志 (系统编辑动作，便于追溯)
+    await this.configDb('sys_approval_log').insert({
+      business_no: businessNo,
+      action_type: 'edit',
+      operator: data.userId,
+      node_name: nodeConfig?.node_name || null,
+      comment: data.comment || '审批中编辑表单',
+    });
+
+    console.log(`[Workflow] 审批中编辑: ${businessNo} by ${data.userId} @ ${nodeConfig?.node_name || '?'}`);
+    return { success: true };
   }
 
   /**

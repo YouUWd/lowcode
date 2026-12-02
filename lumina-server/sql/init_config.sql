@@ -283,14 +283,20 @@ INSERT INTO field_permission (field_meta_id, role_code, perm_value)
 SELECT id, 'viewer', 4 FROM field_meta
 WHERE column_name != 'remark';
 
--- 4. 审批流程角色配置权限 (全字段只读 4：经办人/审批人可查阅订单上下文，
---    但不通过数据中心直接写业务数据，写入统一走审批生效链路)
+-- 4. 审批流程角色配置权限
+--    经办人 order_operator 全字段只读 4 (查阅订单上下文，写入走审批生效链路)。
+--    审批角色 order_manager / finance_reviewer：业务字段 读+改+增=7 (支持「审批中编辑」——
+--    当前审批节点相关人员有编辑权限即可编辑在途表单，待下一节点确认)；系统/生命周期列只读 4。
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
 SELECT id, 'order_operator', 4 FROM field_meta;
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
-SELECT id, 'order_manager', 4 FROM field_meta;
+SELECT id, 'order_manager',
+       CASE WHEN column_name IN ('id','created_at','updated_at','logical_id','version','status') THEN 4 ELSE 7 END
+FROM field_meta;
 INSERT INTO field_permission (field_meta_id, role_code, perm_value)
-SELECT id, 'finance_reviewer', 4 FROM field_meta;
+SELECT id, 'finance_reviewer',
+       CASE WHEN column_name IN ('id','created_at','updated_at','logical_id','version','status') THEN 4 ELSE 7 END
+FROM field_meta;
 
 
 -- ============================================================

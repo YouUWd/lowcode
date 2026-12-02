@@ -1,5 +1,5 @@
 import { Controller, Post, Put, Body, Get, Param, Query, Headers } from '@nestjs/common';
-import { WorkflowService, WorkflowStartPayload, WorkflowTaskPayload, WorkflowConfigPayload } from './workflow.service';
+import { WorkflowService, WorkflowStartPayload, WorkflowTaskPayload, WorkflowProposalPayload, WorkflowConfigPayload } from './workflow.service';
 
 @Controller('workflow')
 export class WorkflowController {
@@ -16,6 +16,15 @@ export class WorkflowController {
     @Body() dto: WorkflowTaskPayload,
   ) {
     return this.workflowService.handleTask(businessNo, dto);
+  }
+
+  /** 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点) */
+  @Post('proposal/:businessNo')
+  async updateProposal(
+    @Param('businessNo') businessNo: string,
+    @Body() dto: WorkflowProposalPayload,
+  ) {
+    return this.workflowService.updateProposal(businessNo, dto);
   }
 
   @Get('panorama/:businessNo')

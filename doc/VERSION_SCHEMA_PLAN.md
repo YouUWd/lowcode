@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r9：单据状态显示规范化（链感知节点名）落地，前后端改造完成，全量回归通过，见 §12）
+> 状态：**已实施并验证**（r10：审批中编辑（当前节点审批人可编辑在途表单）落地，前后端改造完成，全量回归通过，见 §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -167,6 +167,29 @@ WHERE status <> -99
 - **缓存刷新**：审批链设计器 `Designer` 发布配置后 `invalidateChainNodes` + `ensureChainNodes(force)`，
   在途节点名即时刷新。非数值业务串（如 PAID）保留原样显示与通用语义徽章映射。
 
+### 4.5 审批中编辑（r10，当前节点审批人可编辑在途表单）
+
+审批在途（`0<status<99`）时，**当前审批节点的相关人员**（工作流身份可办理该节点待办任务）若**有编辑权限**，
+可直接编辑在途表单；保存更新审批提案，**不推进节点**，修改后的值**待下一节点审批人确认**。
+
+- **门禁**：`approvalEditable` = 存在在途实例（`macroStatus=1`）且当前工作流身份可办理某个待办任务
+  （`composables/useApprovalEdit.js`，办理判定与 `RecordApprovalPanel.canHandle` 一致：管理员放行 + 指派对象精确匹配）。
+  表单锁定 `formLocked` 增加「在途且非当前节点可编辑人员」分支——非当前节点人员/只读角色查看在途单据仍为只读。
+- **有效角色**：审批中编辑模式下字段权限取**当前工作流角色**（`effectiveRole = approvalEditable ? currentWorkflowRole : activeRole`），
+  权限加载/字段可写判定/级联保存/关联候选项/详情查询统一用 `effectiveRole`。数据中心角色与流程角色为独立模拟器。
+- **审批角色编辑权限**：`order_manager` / `finance_reviewer` 业务字段授予 **读+改+增=7**（系统/生命周期列仍只读 4），
+  使功能开箱可用；`database.service.ensureApproverEditPermission` 幂等迁移 + `init_config.sql` 种子同步。
+  `order_operator`（经办人）保持只读 4。
+- **保存机制（编辑与通过分离）**：`POST /api/workflow/proposal/:businessNo { payload, userId }` →
+  `WorkflowService.updateProposal` 鉴权（操作者须为当前待办任务指派对象，否则 **403**）→
+  `DocumentVersionService.applyInFlightEdit` 将完整单据提案（主表+明细+标签）应用到**工作版本行** + 字段级审计
+  （`source=approval`、`label=节点名-编辑`，**不写 status 日志**因 status 不变）→ 合并更新实例 `payload`（提案）→
+  写 `action_type=edit` 流转日志。**不推进节点、不改 status**；审批人随后在审批面板「通过」流转下一节点确认。
+- **前端**：`DynamicForm` 在途可编辑态显示「审批编辑」标题/徽章/横幅 + 「保存修改（待下一节点确认）」按钮
+  （`saveApprovalEdit` 携带完整单据提案，保存后重载工作版本行 + `refreshTrigger++`，**不离开表单**）；
+  `ChangeDiff` 监听 `refreshTrigger` 刷新对比（baseline→更新后 payload，无漂移）；审批面板同步刷新。
+- **生命周期不变**：编辑只在在途工作版本行上改值，status 仍由审批推进（§4.2）；终审 99 归档保留全部编辑。
+
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
 用户提供 MySQL DDL，SQLite 适配：`json→TEXT`（JSON 序列化值）、`datetime(3)→ISO 毫秒文本`、`bigint→INTEGER`。
@@ -315,7 +338,16 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑，全部通过）
+
+**r10（审批中编辑，前后端）**
+- 双端 `npm run build` exit 0；新增 `POST /workflow/proposal/:businessNo` + `useApprovalEdit.js`；
+  `ensureApproverEditPermission` 迁移实查（order_manager/finance_reviewer 业务字段=7、系统列=4，order_operator 仍 4）。
+- **审批中编辑探针 19/19**（probe-approval-edit，throwaway 单据验证后清理）：
+  草稿提交→status=1；当前节点 order_manager 编辑（主表+明细+标签）生效且 **status 不变**、实例 payload 同步更新；
+  非当前节点 finance_reviewer 编辑被拒 **403** 且未生效；通过节点1→status=2；finance_reviewer 编辑生效 status 不变；
+  终审→status=99 保留全部编辑；审计含 `订单主管审批-编辑`/`财务审核-编辑`（source=approval）。
+- 验证后清理探针数据，保留用户预览库（orders 1/2 草稿、3 冻结 v1+v2、6 用户在途 ORDER-001）。
 
 **r9（单据状态显示规范化，纯前端、状态值与后端零改动）**
 - 前端 `npm run build` exit 0；新增 `utils/docStatus.js` + `composables/useDocStatus.js` + store 审批链缓存；

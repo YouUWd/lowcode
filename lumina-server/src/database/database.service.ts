@@ -89,6 +89,7 @@ export class DatabaseService {
       await this.ensureOrderModuleAndWorkflow();
       await this.ensureFieldRequiredColumn();
       await this.ensureWorkflowRoles();
+      await this.ensureApproverEditPermission();
       await this.ensureWorkflowApprovalConfig();
       await this.ensureUserRegistry();
       await this.ensureApprovalBaseline();
@@ -200,6 +201,30 @@ export class DatabaseService {
         if (missing.length > 0) {
           await trx('field_permission').insert(missing);
         }
+      }
+    });
+  }
+
+  /**
+   * 审批中编辑：授予审批角色 (order_manager / finance_reviewer) 业务字段编辑权限 (读+改+增=7)，
+   * 系统/生命周期列保持只读 (4)。幂等——仅提升不足 7 的业务字段，不降级、不动系统列。
+   * 使「当前审批节点相关人员有编辑权限即可编辑表单」开箱可用 (仍受当前节点指派 + 在途门禁)。
+   */
+  private async ensureApproverEditPermission(): Promise<void> {
+    const approverRoles = ['order_manager', 'finance_reviewer'];
+    const systemCols = ['id', 'created_at', 'updated_at', 'logical_id', 'version', 'status'];
+    await this.configDb.transaction(async (trx) => {
+      const fields = await trx('field_meta').select('id', 'column_name');
+      const businessIds = fields
+        .filter((f: any) => !systemCols.includes(f.column_name))
+        .map((f: any) => f.id);
+      if (businessIds.length === 0) return;
+      for (const role of approverRoles) {
+        await trx('field_permission')
+          .where('role_code', role)
+          .whereIn('field_meta_id', businessIds)
+          .where('perm_value', '<', 7)
+          .update({ perm_value: 7 });
       }
     });
   }

@@ -46,6 +46,13 @@ export const workflowApi = {
   },
 
   /**
+   * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点)
+   */
+  updateProposal(businessNo, payload, userId, comment) {
+    return client.post(`/workflow/proposal/${businessNo}`, { payload, userId, comment });
+  },
+
+  /**
    * 模拟数据变更触发回退 (可指定目标分支 branchId)
    */
   mockDataChange(businessNo, branchId) {
