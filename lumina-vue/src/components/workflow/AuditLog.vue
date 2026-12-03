@@ -21,17 +21,22 @@
         <div class="p-3 space-y-3">
           <!-- 同一次操作 (批次) 的字段合并一块 -->
           <div v-for="(b, bi) in g.batches" :key="(b.refId || 'single') + '-' + bi" class="rounded-lg border border-outline-variant/20 bg-surface-container-low/40 overflow-hidden">
-            <!-- 流水账：仅以时间分隔同一次操作的字段，不再单列审批节点动作标签 (那属于「审批节点」日志) -->
-            <div class="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-outline-variant/15 text-[10px] text-outline font-mono">
-              <Clock class="w-3 h-3 shrink-0" />
-              <span>{{ fmtTime(b.opTime) }}</span>
+            <!-- 流水账：以时间 + 所属单据标识分隔同一次操作的字段，不单列审批节点动作标签 (那属于「审批节点」日志) -->
+            <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-outline-variant/15 text-[10px] text-outline font-mono flex-wrap">
+              <span class="flex items-center gap-1.5">
+                <Clock class="w-3 h-3 shrink-0" />
+                <span>{{ fmtTime(b.opTime) }}</span>
+              </span>
+              <span v-if="batchDoc(b)" class="px-1.5 py-0.5 rounded bg-surface border border-outline-variant/25 text-[9px] font-semibold text-on-surface-variant">
+                {{ batchDoc(b) }}
+              </span>
             </div>
             <div class="p-2.5 space-y-2.5">
               <div v-for="c in b.changes" :key="c.id" class="space-y-1">
-                <div class="flex items-center gap-2 text-[11px]">
+                <div class="flex items-center gap-2 text-[11px] flex-wrap">
                   <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
                   <span class="text-on-surface-variant font-semibold" :title="fieldTitle(c)">{{ fieldText(c) }}</span>
-                  <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline" :title="c.tableName + '#' + c.recordId">[{{ rowChip(c) }}]</span>
+                  <span class="text-[9px] text-outline font-mono" :title="rowChipTitle(c)">[{{ rowChip(c) }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
                   <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" />
@@ -54,7 +59,7 @@ import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, relationValueText } from '../../utils/relationLog';
-import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
+import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, batchDocSummary, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -128,8 +133,10 @@ const fieldText = (c) => {
 };
 // 物理列名 (表.列) 悬停可见，便于对照数据库排查
 const fieldTitle = (c) => physicalNameOf(c);
-// 子表/明细行 chip 用表显示名 (订单明细#9)，物理表名悬停可见
-const rowChip = (c) => `${tableLabelOf(labels.value, c.tableName)}#${c.recordId}`;
+// 每条变更均携带所属单据/明细行标识 (主表/关联显示单据号+版本，子表显示明细行业务摘要+行号；不再隐藏中间表行号)
+const rowChip = (c) => relOf(c) ? docContextChip(labels.value, c, rootTable.value) : recordContextChip(labels.value, c, rootTable.value);
+const rowChipTitle = (c) => relOf(c) ? `${rootTable.value}#${c.rootId}` : `${c.tableName}#${c.recordId}`;
+const batchDoc = (b) => batchDocSummary(labels.value, b, rootTable.value);
 // 被删行原值快照的列名 → 字段标识
 const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
 

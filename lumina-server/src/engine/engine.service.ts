@@ -738,10 +738,25 @@ export class EngineService {
         };
       });
 
+    // 解析目标单据可读业务单号 (如订单号 20240102003) 与表显示名，供审批页清晰标识「哪个单据的变更」
+    const bizFields = meta.mainTable.fields.filter((f: any) => !systemColumns.includes(f.columnName));
+    const noField =
+      bizFields.find((f: any) => /(_no|_code|_number|^no$|^code$|^number$)/i.test(f.columnName)) ||
+      bizFields.find((f: any) => f.dataType === 'STRING' && f.required) ||
+      bizFields.find((f: any) => f.dataType === 'STRING');
+    let targetDocNo: string | null = null;
+    if (noField && this.permissionsService.hasReadPermission(roleCode, tableName, noField.columnName, permMap)) {
+      const rawNo = liveRow?.[noField.columnName] ?? prop?.[noField.columnName] ?? base?.[noField.columnName];
+      if (rawNo !== null && rawNo !== undefined && rawNo !== '') targetDocNo = String(rawNo);
+    }
+
     return {
       moduleId,
+      moduleName: meta.name || moduleId,
       targetEntity: tableName,
+      targetEntityLabel: meta.mainTable.tableNameLabel || tableName,
       targetRecordId: recordId ?? null,
+      targetDocNo,
       hasBaseline: !!baseline,
       changedCount: fields.filter((f: any) => f.changed).length,
       driftFields: fields.filter((f: any) => f.drifted).map((f: any) => f.columnName),

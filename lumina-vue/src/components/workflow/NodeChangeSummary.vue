@@ -8,9 +8,12 @@
     </div>
     <div v-else-if="!flows.length" class="py-8 text-center text-xs text-outline">暂无节点变动</div>
     <div v-for="(flow, fi) in flows" :key="flow.key" class="space-y-3">
-      <div v-if="flows.length > 1 || flow.key !== 'DRAFT'" class="flex items-center gap-2 flex-wrap">
+      <div class="flex items-center gap-2 flex-wrap">
         <GitBranch class="w-3.5 h-3.5 text-primary" />
         <span class="text-xs font-bold text-on-surface font-mono">{{ flow.key === 'DRAFT' ? '草稿（未发起）' : flow.key }}</span>
+        <span v-if="flow.docChip" class="px-1.5 py-0.5 rounded bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold font-mono text-on-surface-variant">
+          {{ flow.docChip }}
+        </span>
         <span v-if="flows.length > 1" class="text-[10px] text-outline">流程 {{ fi + 1 }}</span>
       </div>
       <!-- 每个审批节点一张卡片：本节点相对上一节点修改的字段 -->
@@ -28,10 +31,10 @@
           <div v-if="!node.changes.length" class="text-[11px] text-outline italic">本节点无字段变更（仅状态流转）</div>
           <div v-else class="space-y-2.5">
             <div v-for="(c, ci) in node.changes" :key="ci" class="space-y-1">
-              <div class="flex items-center gap-2 text-[11px]">
+              <div class="flex items-center gap-2 text-[11px] flex-wrap">
                 <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
                 <span class="text-on-surface-variant font-semibold" :title="fieldTitle(c)">{{ fieldLabel(c) }}</span>
-                <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline" :title="c.tableName + '#' + c.recordId">[{{ rowChip(c) }}]</span>
+                <span class="text-[9px] text-outline font-mono" :title="rowChipTitle(c)">[{{ rowChip(c) }}]</span>
               </div>
               <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
                 <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" :name-of="snapshotName(c)" />
@@ -57,7 +60,7 @@ import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
-import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
+import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -150,11 +153,25 @@ const load = async () => {
         running.set(key, after);
       }
       const ck = rel ? key : `${e.tableName}:${e.recordId}:${e.fieldName}`;
+      const fObj = flowMap.get(flowKey);
+      if (fObj && (e.docNo || e.rootId != null) && !fObj.sampleDoc) {
+        fObj.sampleDoc = e;
+      } else if (fObj && e.docNo) {
+        fObj.sampleDoc = e;
+      }
       if (!node.changes.has(ck)) {
-        node.changes.set(ck, { tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName, before, after, deleted, masked: !!e.masked });
+        node.changes.set(ck, {
+          rootTable: e.rootTable || rootTable.value, rootId: e.rootId ?? props.recordId,
+          tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName,
+          recordLabel: e.recordLabel ?? null, docNo: e.docNo ?? null, versionNo: e.versionNo ?? null,
+          before, after, deleted, masked: !!e.masked,
+        });
       } else {
         const c = node.changes.get(ck);
         c.after = after; c.deleted = deleted; c.masked = c.masked || !!e.masked;
+        if (e.recordLabel) c.recordLabel = e.recordLabel;
+        if (e.docNo) c.docNo = e.docNo;
+        if (e.versionNo != null) c.versionNo = e.versionNo;
       }
     }
     // 整理：丢弃净未变更 (before===after 且非脱敏)，Map → 数组保持顺序
@@ -171,7 +188,8 @@ const load = async () => {
           .map(c => ({ ...c, changeType: classifyChange(c.before, c.deleted) }));
         nodes.push({ nodeName: n.nodeName, statusResult: n.statusResult, operator: n.operator, opTime: n.opTime, changes });
       }
-      out.push({ key: f.key, nodes });
+      const docChip = f.sampleDoc ? docContextChip(labels.value, { ...f.sampleDoc, versionNo: null }, rootTable.value) : '';
+      out.push({ key: f.key, docChip, nodes });
     }
     flows.value = out;
   } catch (e) {
@@ -189,7 +207,8 @@ const fieldLabel = (c) => {
   return fieldLabelOf(labels.value, c);
 };
 const fieldTitle = (c) => physicalNameOf(c);
-const rowChip = (c) => `${tableLabelOf(labels.value, c.tableName)}#${c.recordId}`;
+const rowChip = (c) => relOf(c) ? docContextChip(labels.value, c, rootTable.value) : recordContextChip(labels.value, c, rootTable.value);
+const rowChipTitle = (c) => relOf(c) ? `${rootTable.value}#${c.rootId}` : `${c.tableName}#${c.recordId}`;
 const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
 // 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)
 const beforeVal = (c) => {

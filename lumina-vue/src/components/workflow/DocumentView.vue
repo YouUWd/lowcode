@@ -175,6 +175,8 @@
       :moduleId="moduleId"
       :recordId="recordId"
       :role="activeRole"
+      :docTitle="moduleTitle"
+      :docNumber="docNumber"
     />
   </div>
 </template>

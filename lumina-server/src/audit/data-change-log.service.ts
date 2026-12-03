@@ -167,12 +167,115 @@ export class DataChangeLogService {
     await this.insertEntries(meta, rootId, entries, ctx);
   }
 
-  /** 解析 new_value + 按角色脱敏 + 操作人/角色名解析 */
+  /**
+   * 为主表/子表物理行解析可读的业务标识摘要 (供日志展示「哪个单据/哪条明细」的字段发生了变更)：
+   *   - 主表行：业务单号字段 (如 *_no/*_code/*_number 或首个必填 STRING 字段) + 版本号 vN (版本化时)，如 `20240102003 · v1`
+   *   - 子表行：首个可读 STRING 业务字段 (如 product_name → `鼠标垫`)，被物理删除的子表行从历史日志回退提取
+   * 均受当前角色 READ 列级权限约束；不可读或无文本字段时返回 null (前端回退 `#recordId`)。
+   */
+  private pickSummaryField(tableMeta: any, excludeCols: Set<string>): any {
+    const fields = (tableMeta?.fields || []).filter((f: any) => !excludeCols.has(f.columnName));
+    return (
+      fields.find((f: any) => /(_no|_code|_number|^no$|^code$|^number$)/i.test(f.columnName)) ||
+      fields.find((f: any) => f.dataType === 'STRING' && f.required) ||
+      fields.find((f: any) => f.dataType === 'STRING' || /name|title/i.test(f.columnName)) ||
+      null
+    );
+  }
+
+  private async buildRecordLabels(rows: any[], roleCode: string, meta?: any, permMap?: Map<string, number>) {
+    const out = new Map<string, { recordLabel: string | null; docNo: string | null; versionNo: number | null }>();
+    if (!meta?.mainTable || !rows.length) return out;
+    const pMap = permMap || await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    const mainTable = meta.mainTable.tableName;
+    const versioned = (meta.mainTable.fields || []).some((f: any) => f.columnName === 'logical_id');
+    const mainNoField = this.pickSummaryField(meta.mainTable, new Set(SYSTEM_COLUMNS));
+    const canReadMainNo = mainNoField
+      ? this.permissionsService.hasReadPermission(roleCode, mainTable, mainNoField.columnName, pMap)
+      : false;
+
+    // 1. 主表物理行摘要 (订单号 + 版本号)
+    const mainIds = [...new Set(rows.filter(r => r.table_name === mainTable).map(r => r.record_id).filter(v => v != null))];
+    // 同时查询 root_id 关联的全部主表版本行，以便子表/中间表也能拿到所属单据号与版本
+    const rootIds = [...new Set(rows.map(r => r.root_id).filter(v => v != null))];
+    let mainRows: any[] = [];
+    if (versioned && rootIds.length) {
+      mainRows = await this.businessDb(mainTable).whereIn('logical_id', rootIds);
+    } else if (mainIds.length || rootIds.length) {
+      mainRows = await this.businessDb(mainTable).whereIn('id', [...new Set([...mainIds, ...rootIds])]);
+    }
+    const mainById = new Map<any, any>(mainRows.map((m: any) => [m.id, m]));
+    // 被整单物理删除时业务表已无行：从日志自身回退提取单号
+    const loggedMainNo = new Map<any, any>();
+    if (mainNoField && canReadMainNo) {
+      for (const r of rows) {
+        if (r.table_name === mainTable && r.field_name === mainNoField.columnName && r.new_value != null) {
+          try { loggedMainNo.set(r.record_id, JSON.parse(r.new_value)); } catch { loggedMainNo.set(r.record_id, r.new_value); }
+        }
+      }
+    }
+    const allMainPids = new Set<any>([...mainIds, ...mainRows.map((m: any) => m.id)]);
+    for (const pid of allMainPids) {
+      const m = mainById.get(pid);
+      const rawNo = canReadMainNo && mainNoField ? (m?.[mainNoField.columnName] ?? loggedMainNo.get(pid) ?? null) : null;
+      const docNo = rawNo !== null && rawNo !== undefined && rawNo !== '' ? String(rawNo) : null;
+      const versionNo = versioned && m?.version != null ? Number(m.version) : null;
+      const parts = [docNo, versionNo != null ? `v${versionNo}` : null].filter(Boolean);
+      out.set(`${mainTable}:${pid}`, {
+        recordLabel: parts.length ? parts.join(' · ') : null,
+        docNo,
+        versionNo,
+      });
+    }
+
+    // 2. 子表物理行摘要 (如商品名称 `鼠标垫`，及其所属父单据号)
+    const junctionTables = new Set((meta.relations || []).map((r: any) => r.junctionTable));
+    for (const sub of meta.subTables || []) {
+      if (junctionTables.has(sub.tableName)) continue;
+      const subIds = [...new Set(rows.filter(r => r.table_name === sub.tableName).map(r => r.record_id).filter(v => v != null))];
+      if (!subIds.length) continue;
+      const sumField = this.pickSummaryField(sub, new Set(['id', sub.foreignKey, 'created_at', 'updated_at']));
+      const canReadSub = sumField
+        ? this.permissionsService.hasReadPermission(roleCode, sub.tableName, sumField.columnName, pMap)
+        : false;
+      const subRows = await this.businessDb(sub.tableName).whereIn('id', subIds);
+      const subById = new Map<any, any>(subRows.map((sr: any) => [sr.id, sr]));
+      const loggedSubTitle = new Map<any, any>();
+      if (sumField && canReadSub) {
+        for (const r of rows) {
+          if (r.table_name === sub.tableName && r.field_name === sumField.columnName && r.new_value != null) {
+            try { loggedSubTitle.set(r.record_id, JSON.parse(r.new_value)); } catch { loggedSubTitle.set(r.record_id, r.new_value); }
+          }
+        }
+      }
+      for (const sid of subIds) {
+        const sr = subById.get(sid);
+        const rawTitle = canReadSub && sumField ? (sr?.[sumField.columnName] ?? loggedSubTitle.get(sid) ?? null) : null;
+        const recordLabel = rawTitle !== null && rawTitle !== undefined && rawTitle !== '' ? String(rawTitle) : null;
+        const parentMain = sr?.[sub.foreignKey] != null ? out.get(`${mainTable}:${sr[sub.foreignKey]}`) : null;
+        out.set(`${sub.tableName}:${sid}`, {
+          recordLabel,
+          docNo: parentMain?.docNo ?? null,
+          versionNo: parentMain?.versionNo ?? null,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** 解析 new_value + 按角色脱敏 + 操作人/角色名解析 + 所属单据/行标识解析 */
   private async decorate(rows: any[], roleCode: string, meta?: any) {
     const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
     // 中间表删除行的 new_value 是「被移除的目标 id」(即外键列值)，脱敏按该外键列判权，
     // 与新增链接一致；其它表的 deleted 行不含字段值，仍恒可读。
     const junctionFk = new Map<string, string>((meta?.relations || []).map((r: any) => [r.junctionTable, r.rightFk]));
+    const recLabels = await this.buildRecordLabels(rows, roleCode, meta, permMap);
+    // 只在各版本单号一致时回退；未知所属物理版本的关联/已删行不猜版本号。
+    const mainLabels = [...recLabels.entries()]
+      .filter(([k]) => k.startsWith(`${meta?.mainTable?.tableName}:`))
+      .map(([, v]) => v.docNo).filter((v): v is string => !!v);
+    const uniqueDocNos = [...new Set(mainLabels)];
+    const fallbackDocNo = uniqueDocNos.length === 1 ? uniqueDocNos[0] : null;
     const opIds = [...new Set(rows.map(r => r.operator_id).filter(v => v != null))];
     const roleIds = [...new Set(rows.map(r => r.role_id).filter(v => v != null))];
     const users = opIds.length ? await this.configDb('sys_user').whereIn('id', opIds) : [];
@@ -185,9 +288,13 @@ export class DataChangeLogService {
       const readable = (r.field_name === 'deleted' && !fk) || this.permissionsService.hasReadPermission(roleCode, r.table_name, permColumn, permMap);
       let val: any = null;
       if (r.new_value != null) { try { val = JSON.parse(r.new_value); } catch { val = r.new_value; } }
+      const lbl = recLabels.get(`${r.table_name}:${r.record_id}`);
       return {
         id: r.id, moduleCode: r.module_code, rootTable: r.root_table, rootId: r.root_id,
         tableName: r.table_name, recordId: r.record_id, fieldName: r.field_name,
+        recordLabel: lbl?.recordLabel ?? null,
+        docNo: lbl?.docNo ?? fallbackDocNo,
+        versionNo: lbl?.versionNo ?? null,
         newValue: readable ? val : '***', masked: !readable,
         operatorId: r.operator_id, mockUserId: r.mock_user_id, roleId: r.role_id,
         operator: userMap.get(r.operator_id) ?? roleMap.get(r.role_id) ?? null,

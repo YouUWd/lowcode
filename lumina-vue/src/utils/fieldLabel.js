@@ -34,5 +34,38 @@ export const fieldLabelOf = (index, change) => {
 export const tableLabelOf = (index, tableName) =>
   String(index?.tables?.get(tableName) || tableName || '').replace(/表$/, '');
 
+/**
+ * 变更所属单据/明细行可读标识 chip (操作流水 / 节点变动共用)：
+ *   - 主表字段或关联变更：展示所属单据标识，如 `订单主 · 20240102003` -> 更自然地用模块单据名或表显示名，如 `订单 · 20240102003 · v1`
+ *   - 子表/明细行变更：展示表显示名 + 业务摘要 + 行号，如 `订单明细 · 鼠标垫 #5` (无摘要时 `订单明细#5`)
+ */
+export const recordContextChip = (index, change, rootTable) => {
+  const isMain = change?.tableName === rootTable;
+  const doc = docContextChip(index, change, rootTable);
+  if (isMain) return doc;
+  const subTbl = tableLabelOf(index, change?.tableName);
+  const sub = change?.recordLabel
+    ? `${subTbl} · ${change.recordLabel} #${change.recordId}`
+    : `${subTbl}#${change?.recordId ?? ''}`;
+  return `${doc} · ${sub}`;
+};
+
+/** 关联 (N:M) 变更所属主单据标识 chip，如 `订单 · 20240102003 · v1` */
+export const docContextChip = (index, change, rootTable) => {
+  const mainTbl = tableLabelOf(index, rootTable || change?.rootTable).replace(/主$/, '');
+  const id = change?.rootId ?? '';
+  const identity = change?.docNo || (id !== '' ? `#${id}` : '');
+  const version = change?.versionNo != null ? `v${change.versionNo}` : '';
+  return [mainTbl + (identity.startsWith('#') ? identity : ''), identity.startsWith('#') ? '' : identity, version].filter(Boolean).join(' · ');
+};
+
+/** 批次级所属单据摘要 (从同批变更提取单据号 + 版本，供操作流水批次头展示) */
+export const batchDocSummary = (index, batch, rootTable) => {
+  const list = batch?.changes || [];
+  if (!list.length) return '';
+  const sample = list.find(c => c.docNo) || list[0];
+  return docContextChip(index, { ...sample, versionNo: null }, rootTable);
+};
+
 /** 物理列名 (悬停提示用)：表.列 */
 export const physicalNameOf = (change) => `${change?.tableName}.${change?.fieldName}`;

@@ -18,6 +18,11 @@
     </div>
 
     <template v-else-if="changeSet">
+      <div class="text-[11px] text-on-surface-variant bg-surface-container-low border border-outline-variant/30 rounded-lg px-3 py-2" :title="changeSet.targetEntity">
+        所属单据：{{ changeSet.moduleName || changeSet.moduleId }} · {{ changeSet.targetEntityLabel || changeSet.targetEntity }}
+        <span v-if="changeSet.targetDocNo"> · {{ changeSet.targetDocNo }}</span>
+        <span v-if="changeSet.targetRecordId != null"> (#{{ changeSet.targetRecordId }})</span>
+      </div>
       <!-- 漂移预警：审批期间业务数据已变化 -->
       <div v-if="changeSet.driftFields?.length" class="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
         <AlertTriangle class="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
