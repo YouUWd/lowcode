@@ -7,6 +7,14 @@ import { PermissionsService } from '../permissions/permissions.service';
 const SYSTEM_COLUMNS = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
 const LOG_TABLE = 'data_change_log';
 
+/**
+ * 历史初始值批次标签。种子/历史数据在纳入审计前就已有值，但 data_change_log 只存变更后值，
+ * 导致这些字段的**首次**变更回放不出原值 (被误判为「新增 null → 360」)。
+ * logDiff 在首次变更该字段时，把变更前的真实值补记为一条「历史初始值」(独立批次，op_time 早 1ms)，
+ * 展示层据此把运行值初始化为该值，后续变更即可正确显示「修改 350 → 360」。
+ */
+export const BASELINE_LABEL = '历史初始值';
+
 export interface ChangeCtx {
   operatorCode?: string | null;   // 实际操作者 code (人员或角色)，解析为注册表 ID
   source: string;                 // realtime_save / save / submit / approval
@@ -64,10 +72,10 @@ export class DataChangeLogService {
   }
 
   /** 批量写入字段级日志 (同一批次共享 op_time / 身份 / source / ref_id / label) */
-  private async insertEntries(meta: any, rootId: any, entries: LogEntry[], ctx: ChangeCtx) {
+  private async insertEntries(meta: any, rootId: any, entries: LogEntry[], ctx: ChangeCtx, opTimeOverride?: string) {
     if (!entries.length) return;
     const identity = await this.resolveIdentity(ctx.operatorCode);
-    const opTime = new Date().toISOString(); // 毫秒精度
+    const opTime = opTimeOverride ?? new Date().toISOString(); // 毫秒精度
     const rows = entries.map(e => ({
       module_code: meta.id,
       root_table: meta.mainTable.tableName,
@@ -85,6 +93,22 @@ export class DataChangeLogService {
       op_time: opTime,
     }));
     await this.businessDb(LOG_TABLE).insert(rows);
+  }
+
+  /**
+   * 该单据已写入过审计的字段键集合。
+   * 主表按「列」跨物理版本 (展示层运行值键为 main:列)，子表/中间表按「物理行 + 列」。
+   */
+  private async loggedFieldKeys(meta: any, rootId: any): Promise<Set<string>> {
+    const t = meta.mainTable.tableName;
+    const rows = await this.businessDb(LOG_TABLE)
+      .where({ root_table: t, root_id: rootId })
+      .select('table_name', 'record_id', 'field_name');
+    const keys = new Set<string>();
+    for (const r of rows) {
+      keys.add(r.table_name === t ? `${r.table_name}||${r.field_name}` : `${r.table_name}|${r.record_id}|${r.field_name}`);
+    }
+    return keys;
   }
 
   /** 抓取某物理版本行的完整单据快照 (主表业务字段 + 子表行 + 中间表链接) */
@@ -151,7 +175,41 @@ export class DataChangeLogService {
       for (const l of aLinks) if (!bIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: rel.rightFk, newValue: l[rel.rightFk] });
       for (const l of bLinks) if (!aIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: 'deleted', newValue: l[rel.rightFk] ?? null });
     }
-    await this.insertEntries(meta, rootId, entries, ctx);
+
+    // 历史/种子数据补基线：本次变更的字段若从未写入过审计，且变更前确有值，
+    // 先补记一条「历史初始值」(独立批次，早 1ms)，使首次变更也能回放出原值 → 显示「修改」而非「新增」。
+    const baselines: LogEntry[] = [];
+    if (entries.length) {
+      const logged = await this.loggedFieldKeys(meta, rootId);
+      const seen = new Set<string>();
+      for (const e of entries) {
+        if (e.fieldName === 'deleted') continue;
+        const key = e.tableName === t ? `${e.tableName}||${e.fieldName}` : `${e.tableName}|${e.recordId}|${e.fieldName}`;
+        if (logged.has(key) || seen.has(key)) continue;
+        let oldValue: any;
+        if (e.tableName === t) {
+          oldValue = before?.main?.[e.fieldName];
+        } else {
+          const sub = meta.subTables.find((s: any) => s.tableName === e.tableName);
+          if (!sub) continue; // 中间表链接：新增链接即真新增，无历史值
+          const row = (before?.subs?.[e.tableName] || []).find((r: any) => r.id === e.recordId);
+          oldValue = row?.[e.fieldName];
+        }
+        if (oldValue === null || oldValue === undefined) continue; // 变更前本就无值 → 真新增
+        seen.add(key);
+        baselines.push({ tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName, newValue: oldValue });
+      }
+    }
+
+    const now = Date.now();
+    if (baselines.length) {
+      await this.insertEntries(meta, rootId, baselines, {
+        ...ctx,
+        refId: ctx.refId ? `${ctx.refId}-BASE` : `BASE-${now}`,
+        label: BASELINE_LABEL,
+      }, new Date(now - 1).toISOString());
+    }
+    await this.insertEntries(meta, rootId, entries, ctx, new Date(now).toISOString());
   }
 
   /** 记录生命周期 status 变迁 (field_name=status) */
@@ -196,11 +254,12 @@ export class DataChangeLogService {
     });
   }
 
-  /** 字段级完整审计日志 (按变更先后 id 升序，按角色脱敏) */
+  /** 字段级完整审计日志 (按变更时间升序、同批次内按 id；按角色脱敏)
+   *  注：历史初始值可能在之后补记 (op_time 早于变更)，故回放必须按 op_time 而非 id 排序。 */
   async getChangeLog(moduleId: string, recordId: any, roleCode: string) {
     const meta = await this.getMeta(moduleId);
     const rows = await this.businessDb(LOG_TABLE)
-      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('id', 'asc');
+      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('op_time', 'asc').orderBy('id', 'asc');
     return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
@@ -209,7 +268,7 @@ export class DataChangeLogService {
     const meta = await this.getMeta(moduleId);
     const rows = await this.businessDb(LOG_TABLE)
       .where({ root_table: meta.mainTable.tableName, root_id: recordId, table_name: meta.mainTable.tableName, record_id: physicalId })
-      .orderBy('id', 'asc');
+      .orderBy('op_time', 'asc').orderBy('id', 'asc');
     return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
@@ -217,7 +276,7 @@ export class DataChangeLogService {
   async getStatusSummary(moduleId: string, recordId: any, roleCode: string) {
     const meta = await this.getMeta(moduleId);
     const rows = await this.businessDb(LOG_TABLE)
-      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('id', 'asc');
+      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('op_time', 'asc').orderBy('id', 'asc');
     const decorated = await this.decorate(rows, roleCode || 'viewer', meta);
     const batches = new Map<string, any>();
     for (const e of decorated) {

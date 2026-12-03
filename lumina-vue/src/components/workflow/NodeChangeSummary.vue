@@ -55,7 +55,7 @@ import { workflowApi } from '../../api/workflow';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
-import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import { classifyChange, changeTypeText, changeTypeClass, isBaseline } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
 import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
@@ -118,6 +118,12 @@ const load = async () => {
       return f.nodes.get(nodeName);
     };
     for (const e of list) {
+      // 历史初始值：只用来初始化运行值 (让首次变更能显示原值)，本身不算变更、不构成节点
+      if (isBaseline(e)) {
+        const baseKey = e.tableName === rootTable.value ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
+        running.set(baseKey, e.newValue);
+        continue;
+      }
       const flowKey = resolveInstance(e.refId);
       const nodeName = resolveNode(e);
       const node = ensureNode(flowKey, nodeName);

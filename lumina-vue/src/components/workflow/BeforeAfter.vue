@@ -53,6 +53,8 @@ const beforeClass = computed(() => {
 const singleText = computed(() => fmt(props.deleted ? props.before : props.after));
 const singleClass = computed(() => {
   if (props.deleted) return 'bg-rose-100 text-rose-800 border-rose-300 font-bold line-through decoration-rose-400' + (props.masked ? ' italic' : '');
+  // 历史初始值：中性灰蓝，表示「纳入审计前的既有值」，不是本次新增
+  if (props.changeType === 'baseline') return 'bg-slate-100 text-slate-700 border-slate-300 font-semibold' + (props.masked ? ' italic' : '');
   return 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold' + (props.masked ? ' italic' : '');
 });
 
