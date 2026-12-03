@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r31：历史/种子数据首次变更补记「历史初始值」基线，修复「金额 350→360 被显示成新增 null→360」；审计回放改按 op_time 排序，见 §5.1 / §12）
+> 状态：**已实施并验证**（r32：按用户确认移除运行时「历史初始值」自动补记机制，正常新增单据自带完整创建日志；种子脚本 `init_business.sql` 与存量种子单据补齐初始创建 `data_change_log`，见 §5.1 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -403,27 +403,14 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - **版本详情** = 按 `(logical_id, version)` 走引擎查询业务行（脱敏完整单据 DTO）+ 该物理行的主表变更记录。
 - **原子性**：版本行复制/提案应用在业务事务内；审计日志在**事务提交后**写入（单连接池避免死锁），失败仅告警不影响业务。
 
-### 5.1 历史数据的审计基线（r31）
+### 5.1 种子单据的初始创建日志（r32 修订，移除 r31 运行时补记）
 
-**问题**：`data_change_log` 只存变更后值，原值靠回放历史条目重建。种子/历史数据（`init_business.sql` 直接 INSERT，或在纳入审计前就存在的行）没有任何日志条目，
-于是这些字段的**首次**变更回放不出原值 → 被误判为「新增 `null → 360`」，而实际是「修改 `350 → 360`」。明细单价同理（`50 → 60` 显示成新增）。
+**设计确认**：正常通过引擎 `saveModuleRecord` 新建单据时，`auditBefore` 为空快照，新建落库后 `logDiff` 会把所有非空字段（主表业务字段 + 明细行字段 + 关联链接）完整写入 `data_change_log`（`source='save'`）。因此正常业务单据自诞生起就有完整审计链，后续修改天然回放出原值并显示「修改」，**不需要**在运行时 `logDiff` 动态补记「历史初始值」基线，前端也无需额外的「初始」徽章类型。
 
-**修复（`logDiff`，写入侧一次性补基线）**：
-1. 写入本次 diff 前，取该单据已审计过的字段键集合 `loggedFieldKeys`（主表按「列」跨版本，子表/中间表按「物理行 + 列」，与展示层运行值键一致）；
-2. 对本次变更的每个字段，若**从未写入过审计**且**变更前确有值**（非 null），补记一条 **`label='历史初始值'`**（`BASELINE_LABEL`）的条目，值取变更前的真实值；
-   - 独立批次：`ref_id = <本次 refId>-BASE`、`op_time` 比变更批次早 **1ms**、`source` 沿用本次操作，满足「同批 ref_id/label/op_time 相同」约定；
-   - 变更前为 null（字段本来没值）、新增子表行、新增中间表链接 → **不补基线**，仍是真「新增」；
-   - 同一字段只补一次（后续变更已有历史值可回放）。
-3. **回放排序改为 `op_time ASC, id ASC`**（`getChangeLog` / `getRecordChanges` / `getStatusSummary`）：基线可能后补记（id 更大但时间更早），必须按时间回放。
-
-**展示层**：
-- `utils/changeLog.js` 新增 `BASELINE_LABEL` / `isBaseline`；`annotateChangeTypes` 遇基线条目只**初始化运行值**并标注 `changeType='baseline'`；
-- 操作流水以中性灰蓝 **「初始」徽章 + 单值 chip** 展示（`初始 金额 350`），与「新增/修改/删除」区分；
-- 节点变动**只用基线初始化运行值、不计入变更、不构成节点**，因此首次变更直接显示「修改 350 → 360」。
-
-**存量数据修复**：对已被误记的历史条目，可从仍可追溯的来源补回原值——在途流程实例 `sys_approval_instance.baseline`（主表提交前快照）与 `init_business.sql` 种子值。
-本次据此为 order3 补记 `orders.amount=350`、`order_items#5.price=50` 两条「历史初始值」（`op_time` 取种子时间、操作人留空显示「系统」），
-其流水即恢复为「修改 金额 350 → 360」「修改 单价 50 → 60」。
+**种子数据对齐**：
+1. **移除运行时补记（r32）**：回退 `DataChangeLogService.logDiff` 中的 `BASELINE_LABEL` / `loggedFieldKeys` 动态补记逻辑，以及前端 `changeLog.js` / `AuditLog.vue` / `NodeChangeSummary.vue` / `BeforeAfter.vue` 中的 `baseline` 特判，保持「新增 / 修改 / 删除」三类纯粹语义。
+2. **保留 `op_time ASC, id ASC` 时间序回放**：审计查询与分组统一按变更发生时间排序，同批次按 `id` 保序。
+3. **`sql/init_business.sql` 种子脚本同步写入初始创建日志**：在插入种子订单 1/2/3、明细及标签后，按与 API 新建完全一致的格式写入初始 `data_change_log`（`SAVE-SEED-1/2/3`），存量库同步补齐种子创建记录，使种子单据与正常新建单据行为完全一致。
 
 ## 6. 身份与引用语义
 
@@ -503,7 +490,18 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试 + r26 提交携带标签明细 + r27 关联变更友好展示 + r28 底部动作栏与保存提交拆分 + r29 草稿保存/提交语义加固 + r30 日志字段标识转换 + r31 历史数据审计基线，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试 + r26 提交携带标签明细 + r27 关联变更友好展示 + r28 底部动作栏与保存提交拆分 + r29 草稿保存/提交语义加固 + r30 日志字段标识转换 + r31 历史数据审计基线 + r32 移除运行时补记与种子日志对齐，全部通过）
+
+**r32（移除运行时「历史初始值」补记，回归正常创建日志模型 + 种子数据对齐）**
+- 用户明确：**不需要补记**——之前的问题纯粹是因为 seed 数据直接 SQL 插入、没有 `data_change_log`，正常新增单据本身没有问题。
+- 调整：
+  - **代码精简**：移除 `DataChangeLogService` 中的 `BASELINE_LABEL` / `loggedFieldKeys` 及 `logDiff` 动态补基线逻辑；移除前端 `changeLog.js`、`AuditLog.vue`、`NodeChangeSummary.vue`、`BeforeAfter.vue` 中的 `baseline`（「初始」徽章）分支，恢复纯粹的「新增 / 修改 / 删除」三态；保留 `op_time ASC, id ASC` 时间序查询。
+  - **种子对齐**：`sql/init_business.sql` 为种子订单 1/2/3 补充与正常 API 新建一致的初始 `data_change_log` 记录（`SAVE-SEED-1/2/3`）；存量库清理 r31 的 2 条 `历史初始值`，补齐订单 1/2/3 的种子创建记录。
+- **验证**：
+  - `init_business.sql` 在全新内存 SQLite 库执行零错误，产出完整种子创建日志；
+  - 正常 API 新建探针单据（amount=500、明细单价=500、remark=null）→ 二次编辑改为 580 并填备注 → 真实组件渲染为 `修改 金额 500→580`、`修改 单价 500→580`、`新增 备注 null→正常修改`，无任何「初始」条目；
+  - 用户 order3 真实组件渲染：首笔创建记录 + 提交审批 + 审批编辑（`修改 金额 350→360`、`修改 备注 加急处理121→加急处理`、`修改 单价 [订单明细#5] 50→60`、`删除 标签 赠品`）；order2 同样完整。
+  - 前后端 build 均 exit 0；探针（logical_id 101）精确清理；用户 order1/2/3 业务数据与在途实例未改动。
 
 **r31（历史/种子数据首次变更被误记为「新增」修复，前后端 + 存量数据修复）**
 - 现象（用户实测）：金额从 **350 改成 360**，日志却显示「新增 金额 null → 360」；鼠标垫单价 **50 → 60** 同样显示为新增。

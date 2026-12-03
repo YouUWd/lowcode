@@ -131,7 +131,44 @@ INSERT INTO order_items (order_id, product_name, qty, price) VALUES
 (3, '鼠标垫', 1, 50.00);
 
 -- 导入多对多关联
-INSERT INTO order_tags (order_id, tag_id) VALUES
-(1, 1), (1, 4),   -- 订单1: VIP, 特价
-(2, 2),            -- 订单2: 加急
-(3, 3), (3, 5);   -- 订单3: 退货, 赠品
+INSERT INTO order_tags (id, order_id, tag_id) VALUES
+(1, 1, 1), (2, 1, 4),   -- 订单1: VIP, 特价
+(3, 2, 2),              -- 订单2: 加急
+(4, 3, 3), (5, 3, 5);   -- 订单3: 退货, 赠品
+
+-- 导入种子单据的初始创建审计日志 (与正常 API 新建单据一致：逐字段记录初始值，使后续编辑回放原值正确显示「修改」)
+INSERT INTO data_change_log (module_code, root_table, root_id, table_name, record_id, field_name, new_value, operator_id, mock_user_id, role_id, source, ref_id, label, op_time) VALUES
+-- 订单1 (20240101001, 1500.00, 首单客户; 明细#1 鼠标, 明细#2 键盘; 标签 VIP/特价)
+('Order', 'orders', 1, 'orders',      1, 'order_no',     '"20240101001"', 1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'orders',      1, 'customer_id',  '1',             1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'orders',      1, 'amount',       '1500',          1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'orders',      1, 'remark',       '"首单客户"',    1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 1, 'product_name', '"鼠标"',        1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 1, 'qty',          '1',             1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 1, 'price',        '500',           1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 2, 'product_name', '"键盘"',        1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 2, 'qty',          '1',             1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_items', 2, 'price',        '1000',          1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_tags',  1, 'tag_id',       '1',             1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+('Order', 'orders', 1, 'order_tags',  2, 'tag_id',       '4',             1, NULL, 1, 'save', 'SAVE-SEED-1', '保存', '2026-12-02T10:00:57.001Z'),
+-- 订单2 (20240101002, 3200.50, 加急; 明细#3 笔记本; 标签 加急)
+('Order', 'orders', 2, 'orders',      2, 'order_no',     '"20240101002"', 1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'orders',      2, 'customer_id',  '2',             1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'orders',      2, 'amount',       '3200.5',        1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'orders',      2, 'remark',       '"加急"',        1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'order_items', 3, 'product_name', '"笔记本"',      1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'order_items', 3, 'qty',          '1',             1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'order_items', 3, 'price',        '3200.5',        1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+('Order', 'orders', 2, 'order_tags',  3, 'tag_id',       '2',             1, NULL, 1, 'save', 'SAVE-SEED-2', '保存', '2026-12-02T10:00:57.002Z'),
+-- 订单3 (20240102003, 350.00, remark=NULL; 明细#4 鼠标, 明细#5 鼠标垫; 标签 退货/赠品)
+('Order', 'orders', 3, 'orders',      3, 'order_no',     '"20240102003"', 1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'orders',      3, 'customer_id',  '3',             1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'orders',      3, 'amount',       '350',           1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 4, 'product_name', '"鼠标"',        1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 4, 'qty',          '2',             1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 4, 'price',        '150',           1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 5, 'product_name', '"鼠标垫"',      1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 5, 'qty',          '1',             1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_items', 5, 'price',        '50',            1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_tags',  4, 'tag_id',       '3',             1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z'),
+('Order', 'orders', 3, 'order_tags',  5, 'tag_id',       '5',             1, NULL, 1, 'save', 'SAVE-SEED-3', '保存', '2026-12-02T10:00:57.003Z');

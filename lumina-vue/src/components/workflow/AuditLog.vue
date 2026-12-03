@@ -34,7 +34,7 @@
                   <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline" :title="c.tableName + '#' + c.recordId">[{{ rowChip(c) }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c) || isBaseline(c)" :name-of="snapshotName(c)" />
+                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" />
                 </div>
               </div>
             </div>
@@ -52,7 +52,7 @@ import { auditApi } from '../../api/audit';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
-import { annotateChangeTypes, changeTypeText, changeTypeClass, isBaseline } from '../../utils/changeLog';
+import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, relationValueText } from '../../utils/relationLog';
 import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
@@ -105,9 +105,8 @@ const load = async () => {
       g.batchMap.get(bKey).changes.push(e);
       g.count++;
     }
-    // 分区按各自首条变更时间升序；组内批次/字段已按 id 升序
+    // 分区按各自首条变更时间升序；组内批次/字段已按时间序
     const groups = [...opMap.values()];
-    // 分区按各自首条变更时间升序 (历史初始值可能后补记：id 大但 op_time 早)；组内批次/字段已按时间序
     const firstKey = (g) => { const c = g.batches[0]?.changes[0]; return `${c?.opTime ?? ''}|${String(c?.id ?? 0).padStart(12, '0')}`; };
     groups.sort((a, b) => firstKey(a).localeCompare(firstKey(b)));
     groups.forEach(g => { delete g.batchMap; });
