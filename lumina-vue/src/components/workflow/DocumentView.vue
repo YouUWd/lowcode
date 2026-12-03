@@ -454,10 +454,9 @@ const onSaveChangeDraft = async ({ recordId, payload }) => {
 // 普通保存：留在当前单据 (便于接着「提交审批」)，仅刷新头部/版本/审批上下文。
 const onSaved = async (id) => {
   emit('save-success', id);
-  // 新建：父层切换到新单据 id，由 recordId watcher 统一重载，避免重复加载
+  // 新建：父层切换到新单据 id，由 recordId watcher 统一重载
   if (id !== null && id !== undefined && String(id) !== String(props.recordId)) return;
-  formKey.value++;
-  await loadAll();
+  // 已有单据保存：表单已原地回读，这里只刷新头部/版本/审批上下文，不重挂载表单 (保存仅更新内容)
   appState.refreshTrigger++;
 };
 

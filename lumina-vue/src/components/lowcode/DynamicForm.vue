@@ -747,7 +747,11 @@ const handleSubmit = async () => {
     // Cascade Save (仅提交权限允许且非脱敏的字段)。X-Role=effectiveRole 鉴权；X-Operator=数据中心当前人员 审计
     const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value, appState.currentUser);
     if (res !== undefined && res !== null) {
-      notifySuccess(isEditMode.value ? '已保存。' : '已创建草稿，可继续编辑或提交审批。');
+      // 保存 = 只更新表单内容：原地回读落库值，不重挂载表单、不发起审批、不改单据状态
+      if (isEditMode.value) await loadRecordDetails();
+      notifySuccess(isEditMode.value
+        ? (isVersioned.value ? '已保存，单据仍为草稿；需要审批时再点「提交审批」。' : '已保存。')
+        : '已创建草稿，可继续编辑或提交审批。');
       emit('save-success', res);
     }
   } catch (err) {
@@ -805,10 +809,10 @@ const bottomActions = computed(() => {
     return [{ key: 'saveApprovalEdit', label: busy ? '保存中…' : '保存修改', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveApprovalEdit, title: '保存修改更新审批提案，不推进节点，待下一节点审批人确认' }];
   }
   const acts = [
-    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '保存当前编辑内容 (不发起审批)' : '创建草稿单据 (不发起审批)' },
+    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '仅更新表单内容并落库，单据保持草稿状态，不发起审批' : '创建草稿单据 (不发起审批)' },
   ];
   if (isEditMode.value) {
-    acts.push({ key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable || !canSubmitApproval.value, onClick: submitApproval, title: '将当前修改作为提案提交审批，审批通过后才写入业务表' });
+    acts.push({ key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable || !canSubmitApproval.value, onClick: submitApproval, title: '让单据进入审批流程 (当前编辑内容随提交一并落库)，审批通过后归档生效' });
   }
   return acts;
 });
@@ -822,6 +826,8 @@ const statusHint = computed(() => {
   if (approvalEditMode.value) return `${currentNodeName.value || docStatusLabel.value}：您可编辑，保存后待下一节点确认`;
   if (inFlight.value && !approvalEditable.value) return `${docStatusLabel.value}，暂不可编辑或重复发起`;
   if (!hasAnyWritableField.value) return '当前角色为只读身份，无可写字段';
+  // 草稿：明确两个动作的分工——保存只更新内容，提交才进入审批流程
+  if (isVersioned.value && isEditMode.value && docStatus.value === 0) return '草稿：保存仅更新表单内容，提交审批后进入审批流程';
   return '';
 });
 
