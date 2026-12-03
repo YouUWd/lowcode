@@ -30,6 +30,22 @@ export class DocumentVersionController {
     return this.versionService.getVersion(moduleId, recordId, Number(versionNo), role || 'viewer');
   }
 
+  /**
+   * POST /api/document/:moduleId/:recordId/change-draft
+   * 保存变更草稿 (冻结单据变更副本 → status=0 草稿新版本)，与「提交审批」拆分为两个动作。
+   */
+  @Post(':moduleId/:recordId/change-draft')
+  async saveChangeDraft(
+    @Param('moduleId') moduleId: string,
+    @Param('recordId') recordId: string,
+    @Body() body: { payload?: Record<string, any>; operator?: string },
+    @Headers('x-role') role?: string,
+  ) {
+    return this.versionService.saveChangeDraft(
+      moduleId, recordId, body?.payload || {}, body?.operator || role || 'admin', role || 'admin',
+    );
+  }
+
   /** POST /api/document/:moduleId/:recordId/versions/:versionNo/restore */
   @Post(':moduleId/:recordId/versions/:versionNo/restore')
   async restoreVersion(

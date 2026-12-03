@@ -10,7 +10,7 @@
         <span v-else-if="approvalEditMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">{{ docStatusLabel }} · 可编辑</span>
         <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">{{ docStatusLabel }} · 已归档冻结</span>
       </h3>
-      <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
+      <button type="button" @click="$emit('cancel')" :class="actionClass('outline')">
         {{ formLocked ? '关闭' : '取消' }}
       </button>
     </div>
@@ -219,117 +219,28 @@
         </div>
       </div>
 
-      <!-- Save Actions (只读/嵌入模式隐藏；嵌入时由外层底部动作栏渲染) -->
-      <div v-if="!readonly && !embedded" class="border-t border-outline-variant/35 pt-6 flex items-center justify-end gap-3">
-        <span v-if="!hasAnyWritableField" class="text-xs text-outline mr-auto flex items-center gap-1">
-          <Link class="w-3.5 h-3.5" />
-          当前角色为只读身份，无可写字段
-        </span>
-
-        <!-- 冻结且未进入变更模式：提供「变更」入口 (复刻当前版本 → 保存生成新版本) -->
-        <template v-if="isFrozen && !changeMode">
-          <span class="text-[11px] text-outline mr-auto flex items-center gap-1">
-            <Lock class="w-3.5 h-3.5" />
-            单据已归档冻结，数据只读
+      <!-- Save Actions (只读/嵌入模式隐藏；嵌入时由外层底部动作栏渲染)
+           统一小尺寸按钮语言 (utils/ui.js)；保存与提交审批始终为两个独立动作。 -->
+      <div v-if="!readonly && !embedded" class="border-t border-outline-variant/35 pt-4 space-y-2">
+        <InlineNotice />
+        <div class="flex items-center justify-end gap-2 flex-wrap">
+          <span v-if="footerHint" class="text-[11px] text-outline mr-auto flex items-center gap-1.5">
+            <Link class="w-3.5 h-3.5 shrink-0" />
+            {{ footerHint }}
           </span>
+          <!-- 取消/关闭由表单头部提供，底部只放数据动作，避免重复 -->
           <button
+            v-for="act in bottomActions" :key="act.key"
             type="button"
-            @click="$emit('cancel')"
-            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
+            @click="act.onClick"
+            :disabled="act.disabled"
+            :title="act.title || ''"
+            :class="actionClass(act.variant)"
           >
-            关闭
+            <component :is="actionIcon(act.icon)" v-if="act.icon" class="w-3.5 h-3.5" />
+            {{ act.label }}
           </button>
-          <button
-            type="button"
-            @click="startChange"
-            :disabled="!hasAnyWritableField"
-            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            title="复刻当前版本数据创建变更副本，编辑保存后生成新版本"
-          >
-            <Copy class="w-4 h-4" />
-            <span>变更</span>
-          </button>
-        </template>
-
-        <!-- 变更模式 (编辑变更副本)：保存生成新版本并提交审批 -->
-        <template v-else-if="changeMode">
-          <button
-            type="button"
-            @click="cancelChange"
-            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
-          >
-            取消变更
-          </button>
-          <button
-            type="button"
-            @click="submitApproval"
-            :disabled="submitting || !hasAnyWritableField"
-            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            title="保存变更副本，生成新版本并提交审批，原归档版本保持不变"
-          >
-            <Send class="w-4 h-4" />
-            <span>{{ submitting ? '提交中…' : '保存变更（生成新版本）' }}</span>
-          </button>
-        </template>
-
-        <!-- 审批中编辑 (当前审批节点相关人员 + 有编辑权限)：保存修改更新提案，待下一节点确认 -->
-        <template v-else-if="approvalEditMode">
-          <span class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
-            <Link class="w-3.5 h-3.5" />
-            {{ currentNodeName || docStatusLabel }}：您可编辑，保存后待下一节点确认
-          </span>
-          <button
-            type="button"
-            @click="$emit('cancel')"
-            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
-          >
-            关闭
-          </button>
-          <button
-            type="button"
-            @click="saveApprovalEdit"
-            :disabled="submitting || !hasAnyWritableField"
-            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            title="保存修改更新审批提案，不推进节点，待下一节点审批人确认"
-          >
-            <Save class="w-4 h-4" />
-            <span>{{ submitting ? '保存中…' : '保存修改（待下一节点确认）' }}</span>
-          </button>
-        </template>
-
-        <!-- 常规 (草稿 / 新建 / 审批在途只读) -->
-        <template v-else>
-          <button
-            type="button"
-            @click="$emit('cancel')"
-            class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
-          >
-            取消
-          </button>
-          <span v-if="isVersioned && isEditMode && !canDirectSave" class="text-[11px] text-amber-600 mr-auto flex items-center gap-1">
-            <Link class="w-3.5 h-3.5" />
-            {{ docStatusLabel }}，暂不可编辑或重复发起
-          </span>
-          <button
-            v-if="isEditMode"
-            type="button"
-            @click="submitApproval"
-            :disabled="submitting || !hasAnyWritableField || !canSubmitApproval"
-            class="px-6 py-2.5 border border-primary/40 text-primary text-sm font-bold rounded-xl hover:bg-primary/5 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            title="将当前修改作为提案提交审批，审批通过后才写入业务表"
-          >
-            <Send class="w-4 h-4" />
-            <span>提交变更审批</span>
-          </button>
-          <button
-            type="submit"
-            :disabled="submitting || !hasAnyWritableField || !canDirectSave"
-            class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <Save class="w-4 h-4" />
-            <span>{{ isEditMode ? '验证并保存' : '确认创建' }}</span>
-          </button>
-        </template>
+        </div>
       </div>
     </form>
   </div>
@@ -338,6 +249,9 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from 'lucide-vue-next';
+import InlineNotice from '../common/InlineNotice.vue';
+import { actionClass } from '../../utils/ui';
+import { notify, notifyError, notifySuccess, clearNotice } from '../../store/notice';
 import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
 import { useDocStatus } from '../../composables/useDocStatus';
@@ -376,7 +290,7 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['save-success', 'cancel', 'submit-approval']);
+const emit = defineEmits(['save-success', 'cancel', 'submit-approval', 'save-change-draft']);
 
 const isEditMode = computed(() => props.recordId !== null && props.recordId !== undefined);
 
@@ -770,38 +684,62 @@ const buildSavePayload = () => {
   return payload;
 };
 
+// 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (提交审批 / 保存变更草稿共用)
+const buildProposalPayload = () => {
+  const full = buildSavePayload();
+  const main = metaData.value.mainTable;
+  const mainFields = { ...(full[main.tableName] || {}) };
+  delete mainFields.id; // 逻辑 id 由后端按 recordId 定位，提案不携带
+  const payload = { ...mainFields };
+  editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
+  metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+  return payload;
+};
+
+// 保存变更草稿：冻结单据的变更副本落成 status=0 的草稿新版本，**不发起审批**。
+// 与「提交审批」拆分：可先反复保存草稿，确认无误后再单独提交。
+const saveChangeDraft = () => {
+  if (!hasAnyWritableField.value) {
+    notifyError('当前角色在本模块没有任何可写字段，无法保存。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) { notifyError(requiredError); return; }
+  if (!metaData.value.mainTable) return;
+  clearNotice();
+  emit('save-change-draft', { recordId: props.recordId, payload: buildProposalPayload() });
+};
+
 // 提交变更审批：将当前编辑值作为提案 (不直接落库)，由后端捕获修改前基线，审批通过后回写
 const submitApproval = () => {
   if (!hasAnyWritableField.value) {
-    alert('当前角色在本模块没有任何可写字段，无法提交变更。');
+    notifyError('当前角色在本模块没有任何可写字段，无法提交变更。');
     return;
   }
   const requiredError = validateRequired();
   if (requiredError) {
-    alert(requiredError);
+    notifyError(requiredError);
     return;
   }
   const main = metaData.value.mainTable;
   if (!main) return;
-  const full = buildSavePayload();
-  const mainFields = { ...(full[main.tableName] || {}) };
-  delete mainFields.id; // 逻辑 id 由后端按 targetRecordId 定位，提案不携带
-  const payload = { ...mainFields };
+  clearNotice();
   // 提案须携带完整单据 (主表 + 子表明细 + 多对多关联)：无论草稿提交还是冻结「变更」，
   // 提交前在表单上做的明细/标签编辑都随提案一并提交，避免「新选择的标签/明细未保存且无日志」。
-  editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
-  metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
-  emit('submit-approval', { mainTable: main.tableName, recordId: props.recordId, payload, isChange: changeMode.value });
+  emit('submit-approval', {
+    mainTable: main.tableName, recordId: props.recordId,
+    payload: buildProposalPayload(), isChange: changeMode.value,
+  });
 };
 
 const handleSubmit = async () => {
   if (!hasAnyWritableField.value) {
-    alert('当前角色在本模块没有任何可写字段，无法提交保存。');
+    notifyError('当前角色在本模块没有任何可写字段，无法提交保存。');
     return;
   }
   const requiredError = validateRequired();
   if (requiredError) {
-    alert(requiredError);
+    notifyError(requiredError);
     return;
   }
   submitting.value = true;
@@ -809,12 +747,12 @@ const handleSubmit = async () => {
     // Cascade Save (仅提交权限允许且非脱敏的字段)。X-Role=effectiveRole 鉴权；X-Operator=数据中心当前人员 审计
     const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value, appState.currentUser);
     if (res !== undefined && res !== null) {
-      alert('保存成功');
+      notifySuccess(isEditMode.value ? '已保存。' : '已创建草稿，可继续编辑或提交审批。');
       emit('save-success', res);
     }
   } catch (err) {
     // Show validation error returned by backend
-    alert(err.response?.data?.message || '保存失败，请检查填写内容。');
+    notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
   } finally {
     submitting.value = false;
   }
@@ -824,60 +762,62 @@ const handleSubmit = async () => {
 // 不推进节点、不离开表单，编辑后的值待下一节点审批人确认 (随后在审批面板「通过」流转)。
 const saveApprovalEdit = async () => {
   if (!hasAnyWritableField.value) {
-    alert('当前身份在本模块没有任何可写字段，无法编辑。');
+    notifyError('当前身份在本模块没有任何可写字段，无法编辑。');
     return;
   }
   const requiredError = validateRequired();
-  if (requiredError) { alert(requiredError); return; }
-  if (!approvalBusinessNo.value) { alert('未找到在途审批流程，无法保存编辑。'); return; }
+  if (requiredError) { notifyError(requiredError); return; }
+  if (!approvalBusinessNo.value) { notifyError('未找到在途审批流程，无法保存编辑。'); return; }
   submitting.value = true;
   try {
     // 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (与变更副本一致，避免丢字段)
-    const full = buildSavePayload();
-    const main = metaData.value.mainTable;
-    const mainFields = { ...(full[main.tableName] || {}) };
-    delete mainFields.id;
-    const payload = { ...mainFields };
-    editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
-    metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+    const payload = buildProposalPayload();
     // userId=工作流身份 (鉴权/路由)；operator=数据中心当前人员 (审计/展示操作人)
     const routingUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
     await workflowApi.updateProposal(approvalBusinessNo.value, payload, routingUser, undefined, appState.currentUser);
-    alert('修改已保存，将待下一节点审批人确认。');
+    notifySuccess('修改已保存，将待下一节点审批人确认。');
     await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
     appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文
   } catch (err) {
-    alert(err.response?.data?.message || '保存失败，请检查填写内容。');
+    notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
   } finally {
     submitting.value = false;
   }
 };
 
-// ---------- 嵌入模式：暴露给外层底部动作栏的数据保存动作 ----------
-// 外层 DocumentView 统一渲染 [数据保存动作] + [通过/驳回] + [日志]。
+// ---------- 底部数据动作 (嵌入模式由 DocumentView 渲染，独立模式由本表单底部渲染) ----------
+// 「保存」与「提交审批」始终是两个独立动作：保存只落库不发起流程，提交审批只发起流程。
 const bottomActions = computed(() => {
   if (props.readonly) return [];
+  const busy = submitting.value;
+  const writable = hasAnyWritableField.value;
   if (isFrozen.value && !changeMode.value) {
-    return [{ key: 'change', label: '变更', icon: 'Copy', variant: 'primary', disabled: !hasAnyWritableField.value, onClick: startChange }];
+    return [{ key: 'change', label: '变更', icon: 'Copy', variant: 'primary', disabled: !writable, onClick: startChange, title: '复刻当前版本进入可编辑的变更副本' }];
   }
   if (changeMode.value) {
     return [
       { key: 'cancelChange', label: '取消变更', variant: 'ghost', onClick: cancelChange },
-      { key: 'saveChange', label: submitting.value ? '提交中…' : '保存变更（生成新版本）', icon: 'Send', variant: 'primary', disabled: submitting.value || !hasAnyWritableField.value, onClick: submitApproval },
+      { key: 'saveChangeDraft', label: busy ? '保存中…' : '保存草稿', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveChangeDraft, title: '把变更副本保存为草稿新版本，不发起审批' },
+      { key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable, onClick: submitApproval, title: '基于当前版本生成新版本并提交审批，原归档版本保持不变' },
     ];
   }
   if (approvalEditMode.value) {
-    return [{ key: 'saveApprovalEdit', label: submitting.value ? '保存中…' : '保存修改（待下一节点确认）', icon: 'Save', variant: 'primary', disabled: submitting.value || !hasAnyWritableField.value, onClick: saveApprovalEdit }];
+    return [{ key: 'saveApprovalEdit', label: busy ? '保存中…' : '保存修改', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveApprovalEdit, title: '保存修改更新审批提案，不推进节点，待下一节点审批人确认' }];
   }
-  const acts = [];
+  const acts = [
+    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '保存当前编辑内容 (不发起审批)' : '创建草稿单据 (不发起审批)' },
+  ];
   if (isEditMode.value) {
-    acts.push({ key: 'submitApproval', label: '提交变更审批', icon: 'Send', variant: 'outline', disabled: submitting.value || !hasAnyWritableField.value || !canSubmitApproval.value, onClick: submitApproval });
+    acts.push({ key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable || !canSubmitApproval.value, onClick: submitApproval, title: '将当前修改作为提案提交审批，审批通过后才写入业务表' });
   }
-  acts.push({ key: 'save', label: isEditMode.value ? '验证并保存' : '确认创建', icon: 'Save', variant: 'primary', disabled: submitting.value || !hasAnyWritableField.value || !canDirectSave.value, onClick: handleSubmit });
   return acts;
 });
+const actionIcon = (name) => ({ Save, Send, Copy }[name] || Save);
+// 独立模式底部提示 (嵌入模式由外层 statusHint 渲染)
+const footerHint = computed(() => statusHint.value || (!hasAnyWritableField.value ? '当前角色为只读身份，无可写字段' : ''));
 const statusHint = computed(() => {
   if (props.readonly) return '';
+  if (changeMode.value) return '变更副本：可先「保存草稿」，确认后再「提交审批」';
   if (isFrozen.value && !changeMode.value) return '单据已归档冻结，数据只读';
   if (approvalEditMode.value) return `${currentNodeName.value || docStatusLabel.value}：您可编辑，保存后待下一节点确认`;
   if (inFlight.value && !approvalEditable.value) return `${docStatusLabel.value}，暂不可编辑或重复发起`;

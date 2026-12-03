@@ -51,7 +51,7 @@
         <ApprovalStepper :nodes="panorama.nodes" />
       </div>
       <div v-else-if="!loadingApproval && recordId" class="border-t border-outline-variant/20 px-6 py-3 text-center text-xs text-outline">
-        该单据暂无审批流程，可在下方填写后「提交变更审批」发起。
+        该单据暂无审批流程，可在下方填写并「保存」后，再点「提交审批」发起。
       </div>
     </div>
 
@@ -75,54 +75,85 @@
         :activeRole="activeRole"
         :version="viewingHistory ? selectedVersionNo : null"
         :readonly="viewingHistory"
-        @save-success="$emit('save-success')"
+        @save-success="onSaved"
         @submit-approval="onSubmitApproval"
+        @save-change-draft="onSaveChangeDraft"
         @cancel="$emit('back')"
       />
     </div>
 
-    <!-- ===== 底部操作栏：数据保存动作 + 通过/驳回 (仅改 status) + 日志 ===== -->
-    <div class="sticky bottom-4 z-20">
-      <div class="bg-surface/95 backdrop-blur rounded-2xl border border-outline-variant/40 shadow-lg px-5 py-3.5 flex items-center gap-3 flex-wrap">
+    <!-- ===== 底部操作栏：小尺寸统一按钮 (utils/ui.js) + 内联事由输入 + 内联提示，全程不弹窗 =====
+         保存 / 提交审批 为两个独立动作；通过/驳回仅推进审批状态。 -->
+    <div class="sticky bottom-4 z-20 space-y-2">
+      <!-- 内联事由/理由输入 (替代 window.prompt)：提交审批、驳回共用 -->
+      <div
+        v-if="pending"
+        class="bg-surface/95 backdrop-blur rounded-xl border border-outline-variant/40 shadow-sm px-4 py-2 flex items-center gap-2 flex-wrap"
+      >
+        <span class="text-xs font-semibold text-on-surface flex items-center gap-1.5 shrink-0">
+          <component :is="pending.kind === 'submit' ? Send : X" class="w-3.5 h-3.5 text-primary" />
+          {{ pending.title }}
+        </span>
+        <input
+          ref="reasonInput"
+          v-model="reasonText"
+          type="text"
+          :placeholder="pending.placeholder"
+          :class="INLINE_INPUT + ' flex-1 min-w-[220px]'"
+          @keyup.enter="confirmPending"
+          @keyup.esc="cancelPending"
+        />
+        <button type="button" @click="confirmPending" :disabled="pendingBusy" :class="actionClass(pending.kind === 'submit' ? 'primary' : 'danger')">
+          <component :is="pending.kind === 'submit' ? Send : X" class="w-3.5 h-3.5" />
+          {{ pendingBusy ? '处理中…' : pending.confirmLabel }}
+        </button>
+        <button type="button" @click="cancelPending" :disabled="pendingBusy" :class="actionClass('ghost')">取消</button>
+      </div>
+
+      <!-- 内联提示 (替代 alert)：保存/提交/审批结果与校验错误 -->
+      <InlineNotice />
+
+      <div class="bg-surface/95 backdrop-blur rounded-xl border border-outline-variant/40 shadow-sm px-4 py-2 flex items-center gap-2 flex-wrap">
         <span v-if="bottomHint" class="text-[11px] text-outline mr-auto flex items-center gap-1.5">
-          <Link class="w-3.5 h-3.5" /> {{ bottomHint }}
+          <Link class="w-3.5 h-3.5 shrink-0" /> {{ bottomHint }}
         </span>
         <span v-else class="mr-auto"></span>
 
-        <!-- 数据保存动作 (来自 DynamicForm，权限/状态驱动) -->
+        <!-- 数据动作 (来自 DynamicForm，权限/状态驱动)：保存 与 提交审批 相互独立 -->
         <template v-if="!viewingHistory">
           <button
             v-for="act in dataActions" :key="act.key"
             type="button"
             @click="act.onClick"
-            :disabled="act.disabled"
-            class="px-5 py-2.5 text-sm font-bold rounded-xl transition-all active:scale-[0.98] flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="act.disabled || drafting"
+            :title="act.title || ''"
             :class="actionClass(act.variant)"
           >
-            <component :is="iconFor(act.icon)" v-if="act.icon" class="w-4 h-4" />
+            <component :is="iconFor(act.icon)" v-if="act.icon" class="w-3.5 h-3.5" />
             {{ act.label }}
           </button>
         </template>
 
         <!-- 通过 / 驳回：仅推进审批节点 (修改 status)，与业务数据变更无关 -->
         <template v-if="canAct">
+          <span class="w-px h-5 bg-outline-variant/40 mx-0.5"></span>
           <button
             type="button"
             @click="onPass"
             :disabled="handling"
-            class="px-6 py-2.5 bg-emerald-500 text-white text-sm font-bold rounded-xl hover:bg-emerald-600 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            :class="actionClass('success')"
             title="通过当前审批节点（仅推进流程状态，不修改业务数据）"
           >
-            <Check class="w-4 h-4" /> {{ handling ? '处理中…' : '通过' }}
+            <Check class="w-3.5 h-3.5" /> {{ handling ? '处理中…' : '通过' }}
           </button>
           <button
             type="button"
             @click="onReject"
             :disabled="handling"
-            class="px-6 py-2.5 bg-rose-500 text-white text-sm font-bold rounded-xl hover:bg-rose-600 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            :class="actionClass('danger')"
             title="驳回当前审批节点（仅修改流程状态，不修改业务数据）"
           >
-            <X class="w-4 h-4" /> 驳回
+            <X class="w-3.5 h-3.5" /> 驳回
           </button>
         </template>
 
@@ -131,9 +162,9 @@
           v-if="recordId != null"
           type="button"
           @click="logOpen = true"
-          class="px-5 py-2.5 border border-outline-variant/50 text-on-surface-variant text-sm font-bold rounded-xl hover:bg-surface-container active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer"
+          :class="actionClass('outline')"
         >
-          <ScrollText class="w-4 h-4" /> 日志
+          <ScrollText class="w-3.5 h-3.5" /> 日志
         </button>
       </div>
     </div>
@@ -149,12 +180,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import {
   ArrowLeft, Calendar, UserCheck, FileText, Lock, Link,
   Check, X, ScrollText, Save, Send, Copy,
 } from 'lucide-vue-next';
 import DynamicForm from '../lowcode/DynamicForm.vue';
+import InlineNotice from '../common/InlineNotice.vue';
+import { actionClass, INLINE_INPUT } from '../../utils/ui';
+import { notifySuccess, notifyError, clearNotice } from '../../store/notice';
 import ApprovalStepper from './ApprovalStepper.vue';
 import DocumentLogDrawer from './DocumentLogDrawer.vue';
 import VersionSwitcher from './VersionSwitcher.vue';
@@ -242,11 +276,33 @@ const bottomHint = computed(() => {
   return formRef.value?.statusHint || '';
 });
 const iconFor = (name) => ({ Save, Send, Copy }[name] || Save);
-const actionClass = (variant) => ({
-  primary: 'bg-primary text-on-primary hover:bg-primary/95 shadow-md',
-  outline: 'border border-primary/40 text-primary hover:bg-primary/5',
-  ghost: 'text-on-surface-variant hover:bg-surface-container',
-}[variant] || 'bg-primary text-on-primary hover:bg-primary/95 shadow-md');
+
+// ---------- 内联确认 (替代 window.prompt 弹窗)：提交审批事由 / 驳回理由 ----------
+const pending = ref(null);      // { kind: 'submit'|'reject', title, placeholder, confirmLabel, data }
+const reasonText = ref('');
+const pendingBusy = ref(false);
+const drafting = ref(false);    // 保存变更草稿进行中
+const reasonInput = ref(null);
+
+const askReason = (kind, opts) => {
+  clearNotice();
+  pending.value = { kind, ...opts };
+  reasonText.value = opts.defaultText || '';
+  nextTick(() => reasonInput.value?.focus());
+};
+const cancelPending = () => { pending.value = null; reasonText.value = ''; };
+const confirmPending = async () => {
+  const p = pending.value;
+  if (!p || pendingBusy.value) return;
+  pendingBusy.value = true;
+  try {
+    if (p.kind === 'submit') await startProcess(p.data, reasonText.value.trim() || p.defaultText);
+    else await handleTask(p.data.task, 'REJECT', reasonText.value.trim() || p.defaultText);
+    cancelPending();
+  } finally {
+    pendingBusy.value = false;
+  }
+};
 
 // ---------- 办理权限 (与审批中心一致：管理员放行 + 指派对象精确匹配) ----------
 const canHandle = (task) => {
@@ -264,14 +320,17 @@ const canAct = computed(() => !viewingHistory.value && handleableTasks.value.len
 const onPass = async () => {
   const task = handleableTasks.value[0];
   if (!task) return;
+  clearNotice();
   await handleTask(task, 'PASS', '同意');
 };
-const onReject = async () => {
+// 驳回理由改为底部内联输入 (不弹窗)
+const onReject = () => {
   const task = handleableTasks.value[0];
   if (!task) return;
-  const reason = window.prompt('请输入驳回理由（仅修改审批状态，不改动业务数据）：', '不同意');
-  if (reason === null) return;
-  await handleTask(task, 'REJECT', reason || '不同意');
+  askReason('reject', {
+    title: '驳回理由', placeholder: '请填写驳回理由（仅修改审批状态，不改动业务数据）',
+    confirmLabel: '确认驳回', defaultText: '不同意', data: { task },
+  });
 };
 const handleTask = async (task, action, comment) => {
   handling.value = true;
@@ -283,9 +342,10 @@ const handleTask = async (task, action, comment) => {
     await loadVersions();
     formKey.value++;            // 重挂载表单：status 变化后重新计算锁定/可编辑
     appState.refreshTrigger++;  // 刷新日志抽屉
+    notifySuccess(action === 'PASS' ? '已通过当前审批节点。' : '已驳回，单据流程已取消。');
     emit('changed');
   } catch (e) {
-    alert(e.response?.data?.message || e.message);
+    notifyError(e.response?.data?.message || e.message);
   } finally {
     handling.value = false;
   }
@@ -338,33 +398,67 @@ const loadAll = async () => {
 
 // 提交变更审批：以当前工作流身份发起 UPDATE 流程 (与列表页原契约一致)。
 // 冻结单据「变更」(isChange)：后端 beginChange 复刻当前版本 + 应用提案 → 立即生成新版本行 (审批中)。
-const onSubmitApproval = async ({ mainTable, recordId, payload, isChange }) => {
-  const reason = window.prompt(
-    isChange ? '请输入变更事由（将基于当前版本生成新单据并提交审批）：' : '请输入变更事由（提交后进入审批，通过后才写入业务表）：',
-    '业务数据变更申请'
-  );
-  if (reason === null) return;
+// 点击「提交审批」→ 底部内联填写事由 (不弹窗)，确认后才真正发起流程。
+const onSubmitApproval = ({ mainTable, recordId, payload, isChange }) => {
+  askReason('submit', {
+    title: '变更事由',
+    placeholder: isChange ? '填写变更事由（基于当前版本生成新版本并提交审批）' : '填写变更事由（提交后进入审批，通过后才写入业务表）',
+    confirmLabel: '确认提交',
+    defaultText: '业务数据变更申请',
+    data: { mainTable, recordId, payload, isChange },
+  });
+};
+
+const startProcess = async ({ mainTable, recordId, payload, isChange }, reason) => {
   try {
     await workflowApi.startProcess({
       moduleId: props.moduleId,
       targetEntity: mainTable,
       targetRecordId: String(recordId),
       actionType: 'UPDATE',
-      reason: reason || '业务数据变更申请',
+      reason,
       payload,
       submitterId: auditOperator.value,   // 提交人 = 数据中心当前人员 (审计统一)
     });
-    alert(isChange
-      ? '已基于当前版本生成新单据（新版本）并提交审批，原归档版本保持不变。'
-      : '变更已提交审批，审批通过后将自动写入业务表。');
     selectedVersionNo.value = null;
     formKey.value++;            // 重挂载表单：加载新生成的在途版本并退出变更模式
     await loadAll();
     appState.refreshTrigger++;
+    notifySuccess(isChange
+      ? '已生成新版本并提交审批，原归档版本保持不变。'
+      : '已提交审批，审批通过后将自动写入业务表。');
     emit('changed');
   } catch (e) {
-    alert(e.response?.data?.message || e.message);
+    notifyError(e.response?.data?.message || e.message);
   }
+};
+
+// 「保存草稿」(变更副本)：只落库为草稿新版本，不发起审批；保存后可继续编辑或再点「提交审批」。
+const onSaveChangeDraft = async ({ recordId, payload }) => {
+  drafting.value = true;
+  try {
+    const res = await versionApi.saveChangeDraft(props.moduleId, recordId, payload, auditOperator.value, props.activeRole);
+    selectedVersionNo.value = null;
+    formKey.value++;
+    await loadAll();
+    appState.refreshTrigger++;
+    notifySuccess(`已保存为草稿 v${res?.versionNo ?? ''}，可继续编辑或提交审批。`);
+    emit('changed');
+  } catch (e) {
+    notifyError(e.response?.data?.message || e.message);
+  } finally {
+    drafting.value = false;
+  }
+};
+
+// 普通保存：留在当前单据 (便于接着「提交审批」)，仅刷新头部/版本/审批上下文。
+const onSaved = async (id) => {
+  emit('save-success', id);
+  // 新建：父层切换到新单据 id，由 recordId watcher 统一重载，避免重复加载
+  if (id !== null && id !== undefined && String(id) !== String(props.recordId)) return;
+  formKey.value++;
+  await loadAll();
+  appState.refreshTrigger++;
 };
 
 watch(() => [props.moduleId, props.recordId], () => {

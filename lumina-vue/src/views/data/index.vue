@@ -66,8 +66,10 @@ const handleEdit = (id) => {
   viewMode.value = 'form';
 };
 
-const handleSaveSuccess = () => {
-  backToList();
+// 保存后停留在单据页 (保存与提交审批已拆分为两个动作)：
+// 新建时切换到新单据 id，使「提交审批」立即可用；编辑时仅由单据视图自身刷新。
+const handleSaveSuccess = (id) => {
+  if (id !== null && id !== undefined) editingRecordId.value = id;
 };
 
 const handleDeleteSuccess = () => {

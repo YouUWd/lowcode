@@ -13,6 +13,16 @@ export const versionApi = {
     });
   },
 
+  /**
+   * 保存变更草稿 (冻结单据的变更副本 → status=0 草稿新版本)，不发起审批。
+   * 与「提交审批」拆分：先保存草稿，再单独提交。
+   */
+  saveChangeDraft(moduleId, recordId, payload, operator, role) {
+    return client.post(`/document/${moduleId}/${recordId}/change-draft`, { payload, operator }, {
+      headers: role ? { 'X-Role': role } : {},
+    });
+  },
+
   /** 还原历史版本 (前向操作，生成新版本) */
   restoreVersion(moduleId, recordId, versionNo, operator) {
     return client.post(`/document/${moduleId}/${recordId}/versions/${versionNo}/restore`, { operator });

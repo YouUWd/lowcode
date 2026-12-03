@@ -455,6 +455,62 @@ export class DocumentVersionService {
   }
 
   /**
+   * 保存变更草稿：把「冻结单据的变更副本」落成一个 status=0 的草稿新版本，**不发起审批**。
+   * 使「保存」与「提交审批」彻底拆分：先保存草稿 (可反复编辑)，再单独提交审批。
+   * - 当前已是草稿 (0)：直接走引擎标准保存 (原地更新)。
+   * - 当前已归档 (99/-99)：复制当前版本 → 新版本 (status=0)，再走引擎标准保存应用编辑值。
+   * - 审批在途 (0,99)：拒绝 (应在审批中编辑保存)。
+   * 编辑值一律交给引擎 saveModuleRecord 应用，复用其列级写权限校验、唯一性校验与字段级审计 (source=save)；
+   * 应用失败时回滚刚复制的草稿行，避免留下空副本。
+   */
+  async saveChangeDraft(moduleId: string, recordId: any, payload: any, operator?: string, roleCode?: string) {
+    const meta = await this.getMeta(moduleId);
+    if (!this.engineService.isVersioned(meta)) throw new BadRequestException('该模块未启用版本化');
+    const t = meta.mainTable.tableName;
+    const cur = await this.currentRow(meta, recordId);
+    if (!cur) throw new NotFoundException(`单据不存在: ${recordId}`);
+    const st = Number(cur.status);
+    if (st > 0 && st < STATUS_FINALIZED) {
+      throw new BadRequestException('单据审批在途，请在审批中编辑保存，或等待审批结束');
+    }
+
+    // 归档单据：先复制出草稿新版本 (内容与当前版本一致)，随后由引擎应用编辑值
+    let draftId: any = cur.id;
+    let createdVersion: number | null = null;
+    if (st !== 0) {
+      const nextVer = (await this.maxVersion(meta, recordId)) + 1;
+      await this.businessDb.transaction(async (trx) => {
+        draftId = await this.copyVersionRow(meta, cur.id, { logicalId: recordId, version: nextVer, status: 0 }, trx);
+      });
+      createdVersion = nextVer;
+    }
+
+    // 提案 (主表字段 + 明细 + 关联) → 引擎级联保存载荷 (主表按逻辑 id 定位当前草稿行)
+    const src = payload?.[t] || payload || {};
+    const data: Record<string, any> = { [t]: { ...src, id: recordId } };
+    for (const sub of meta.subTables) if (src[sub.tableName] !== undefined) data[sub.tableName] = src[sub.tableName];
+    for (const rel of meta.relations) if (src[rel.rightTable] !== undefined) data[rel.rightTable] = src[rel.rightTable];
+
+    try {
+      await this.engineService.saveModuleRecord(moduleId, data, roleCode || 'admin', operator);
+    } catch (e) {
+      if (createdVersion !== null) {
+        // 回滚刚复制的草稿副本 (仅本次新建行及其子行/链接)
+        await this.businessDb.transaction(async (trx) => {
+          for (const sub of meta.subTables) await trx(sub.tableName).where(sub.foreignKey, draftId).delete();
+          for (const rel of meta.relations) await trx(rel.junctionTable).where(rel.leftFk, draftId).delete();
+          await trx(t).where('id', draftId).delete();
+        });
+      }
+      throw e;
+    }
+
+    const row = await this.businessDb(t).where('id', draftId).first();
+    console.log(`[Version] ${t}#${recordId} 保存变更草稿 v${row?.version} (status=0，未提交审批)`);
+    return { logicalId: Number(recordId), physicalId: draftId, versionNo: row?.version ?? null, created: createdVersion !== null };
+  }
+
+  /**
    * 还原历史版本：前向操作——复制目标版本行 → 新版本 (status=99 归档, source=RESTORE)，不破坏版本链。
    * 完整单据 (主表+明细+标签) 一并还原；字段级审计记录还原带来的变化。
    */
