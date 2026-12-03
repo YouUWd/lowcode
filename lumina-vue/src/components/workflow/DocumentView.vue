@@ -169,7 +169,7 @@
       </div>
     </div>
 
-    <!-- ===== 日志抽屉：操作流水 / 审批节点 / 节点变动 ===== -->
+    <!-- ===== 日志抽屉：操作流水 / 审批节点 / 审批日志 ===== -->
     <DocumentLogDrawer
       v-model="logOpen"
       :moduleId="moduleId"

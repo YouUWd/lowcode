@@ -61,7 +61,7 @@ const load = async () => {
   loading.value = true;
   try {
     const rows = await workflowApi.getRecordLog(props.moduleId, props.recordId);
-    // 仅展示正式审批操作 (发起/通过/驳回)，过滤审批过程中的编辑动作 (edit)——编辑明细见「操作流水/节点变动」
+    // 仅展示正式审批操作 (发起/通过/驳回)，过滤审批过程中的编辑动作 (edit)——编辑明细见「操作流水/审批日志」
     const list = (Array.isArray(rows) ? rows : []).filter(e => e.action !== 'edit');
     const map = new Map();
     for (const e of list) {

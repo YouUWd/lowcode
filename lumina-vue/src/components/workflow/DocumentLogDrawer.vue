@@ -20,7 +20,7 @@
               <X class="w-4 h-4" />
             </button>
           </div>
-          <!-- 分页签：① 操作流水 ② 审批节点 ③ 节点变动 (版本切换在单据左上角) -->
+          <!-- 分页签：① 操作流水 ② 审批节点 ③ 审批日志 (版本切换在单据左上角) -->
           <div class="px-5 pt-3 flex items-center gap-1 border-b border-outline-variant/20 overflow-x-auto">
             <button
               v-for="t in tabs" :key="t.key"
@@ -63,7 +63,7 @@ const resolvedDocNo = computed(() => props.docNumber || (props.recordId != null 
 const tabs = [
   { key: 'ledger', label: '操作流水' },
   { key: 'node', label: '审批节点' },
-  { key: 'nodechange', label: '节点变动' },
+  { key: 'nodechange', label: '审批日志' },
 ];
 const activeTab = ref('ledger');
 </script>
