@@ -787,12 +787,10 @@ const submitApproval = () => {
   const mainFields = { ...(full[main.tableName] || {}) };
   delete mainFields.id; // 逻辑 id 由后端按 targetRecordId 定位，提案不携带
   const payload = { ...mainFields };
-  // 冻结单据「变更」复刻当前版本：提案须携带完整单据 (主表 + 子表明细 + 多对多关联)，
-  // 副本上的明细/标签编辑随提案一并提交，避免保存时丢失；常规草稿提交沿用主表提案。
-  if (changeMode.value) {
-    editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
-    metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
-  }
+  // 提案须携带完整单据 (主表 + 子表明细 + 多对多关联)：无论草稿提交还是冻结「变更」，
+  // 提交前在表单上做的明细/标签编辑都随提案一并提交，避免「新选择的标签/明细未保存且无日志」。
+  editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
+  metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
   emit('submit-approval', { mainTable: main.tableName, recordId: props.recordId, payload, isChange: changeMode.value });
 };
 

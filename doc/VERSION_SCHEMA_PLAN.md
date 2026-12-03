@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r25：节点变动删除行重建原值快照（与操作流水一致）；端到端测试验证明细改价=修改、加行=新增、删行=删除（含原值），操作流水与节点变动一致，见 §4.7 / §12）
+> 状态：**已实施并验证**（r26：修复草稿提交丢失新选标签/明细——submitApproval 提案恒携带子表+多对多关联（不再仅 changeMode），提交前编辑随提案落库并审计，见 §4.6 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -431,7 +431,15 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试 + r26 提交携带标签明细，全部通过）
+
+**r26（草稿提交丢失新选标签/明细修复，前端）**
+- 现象：N:M 标签新选择「没保存成功且日志没有体现」。
+- 根因：`DynamicForm.submitApproval` 仅在 `changeMode`（冻结变更）时把子表+多对多关联放进提案；**常规草稿提交只携带主表字段**，提交前在表单上新选的标签/明细被丢弃 → 未落库、无审计。`applyProposal` 取 `main = payload[t] || payload`，提案顶层带 `tags`/子表即可正确应用。
+- 修复：`submitApproval` **恒携带**子表明细 + 多对多关联（去掉 `if (changeMode)` 条件），草稿提交与冻结变更一致，提交前编辑随提案落库并审计。
+- 前端 `npm run build` exit 0；`DynamicForm` dev 转换 200。
+- **探针对照（live API，已精确清理）**：草稿含标签 [1,2]，主表-only 提交 → 标签不变（新选丢失，复现）；提案携带 tags [1,2,3] 提交 → 标签 [1,2,3] 落库、审计 submit 批 `tag_id=3`（修复）。常规保存与审批中编辑路径本就正确（探针验证）。
+- 数据恢复一致基线：orders 3 草稿、change_log 0、instances 0、order_tags 种子 5 行（清理时误删用户在预览提交的 order3 实例，已将 order3 复原为草稿并保留其备注「加急处理」、删除孤儿 submit 日志）。
 
 **r25（节点变动删除行原值快照 + 端到端测试验证，前端）**
 - 数据重置：应用户要求停 API → 删 business.db（重启自动按 init_business.sql 重新种子化：3 草稿订单 + 明细/标签，审计清零）→ 清 config.db 工作流运行时（instance/task/log，保留 chain_config）→ 重启。
