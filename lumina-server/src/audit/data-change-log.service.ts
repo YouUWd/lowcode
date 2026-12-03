@@ -141,13 +141,15 @@ export class DataChangeLogService {
       for (const r of bRows) if (!aById.has(r.id)) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: 'deleted', newValue: null });
     }
     // 中间表链接 diff (新增 tag 记 rightFk，移除记 deleted)
+    // 移除链接时 new_value 保留「被移除的目标 id」(其它表删除仍记 null)：
+    // 中间表物理行号对用户无意义，展示层据此把删除渲染成「标签 × 加急」而非「整行 null → 已删除」。
     for (const rel of meta.relations) {
       const bLinks = before?.junctions?.[rel.junctionTable] || [];
       const aLinks = after?.junctions?.[rel.junctionTable] || [];
       const bIds = new Set(bLinks.map((l: any) => l[rel.rightFk]));
       const aIds = new Set(aLinks.map((l: any) => l[rel.rightFk]));
       for (const l of aLinks) if (!bIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: rel.rightFk, newValue: l[rel.rightFk] });
-      for (const l of bLinks) if (!aIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: 'deleted', newValue: null });
+      for (const l of bLinks) if (!aIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: 'deleted', newValue: l[rel.rightFk] ?? null });
     }
     await this.insertEntries(meta, rootId, entries, ctx);
   }
@@ -166,8 +168,11 @@ export class DataChangeLogService {
   }
 
   /** 解析 new_value + 按角色脱敏 + 操作人/角色名解析 */
-  private async decorate(rows: any[], roleCode: string) {
+  private async decorate(rows: any[], roleCode: string, meta?: any) {
     const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    // 中间表删除行的 new_value 是「被移除的目标 id」(即外键列值)，脱敏按该外键列判权，
+    // 与新增链接一致；其它表的 deleted 行不含字段值，仍恒可读。
+    const junctionFk = new Map<string, string>((meta?.relations || []).map((r: any) => [r.junctionTable, r.rightFk]));
     const opIds = [...new Set(rows.map(r => r.operator_id).filter(v => v != null))];
     const roleIds = [...new Set(rows.map(r => r.role_id).filter(v => v != null))];
     const users = opIds.length ? await this.configDb('sys_user').whereIn('id', opIds) : [];
@@ -175,7 +180,9 @@ export class DataChangeLogService {
     const userMap = new Map(users.map((u: any) => [u.id, u.name]));
     const roleMap = new Map(roles.map((r: any) => [r.id, r.name]));
     return rows.map(r => {
-      const readable = r.field_name === 'deleted' || this.permissionsService.hasReadPermission(roleCode, r.table_name, r.field_name, permMap);
+      const fk = junctionFk.get(r.table_name);
+      const permColumn = (r.field_name === 'deleted' && fk) ? fk : r.field_name;
+      const readable = (r.field_name === 'deleted' && !fk) || this.permissionsService.hasReadPermission(roleCode, r.table_name, permColumn, permMap);
       let val: any = null;
       if (r.new_value != null) { try { val = JSON.parse(r.new_value); } catch { val = r.new_value; } }
       return {
@@ -194,7 +201,7 @@ export class DataChangeLogService {
     const meta = await this.getMeta(moduleId);
     const rows = await this.businessDb(LOG_TABLE)
       .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('id', 'asc');
-    return this.decorate(rows, roleCode || 'viewer');
+    return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
   /** 某物理版本行的主表变更记录 (供版本详情) */
@@ -203,7 +210,7 @@ export class DataChangeLogService {
     const rows = await this.businessDb(LOG_TABLE)
       .where({ root_table: meta.mainTable.tableName, root_id: recordId, table_name: meta.mainTable.tableName, record_id: physicalId })
       .orderBy('id', 'asc');
-    return this.decorate(rows, roleCode || 'viewer');
+    return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
   /** 基于 status 的汇总日志：status 变迁史 + 按 ref_id 批次聚合 (每批含 status 与字段变更) */
@@ -211,7 +218,7 @@ export class DataChangeLogService {
     const meta = await this.getMeta(moduleId);
     const rows = await this.businessDb(LOG_TABLE)
       .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('id', 'asc');
-    const decorated = await this.decorate(rows, roleCode || 'viewer');
+    const decorated = await this.decorate(rows, roleCode || 'viewer', meta);
     const batches = new Map<string, any>();
     for (const e of decorated) {
       const key = e.refId ?? `single-${e.id}`;

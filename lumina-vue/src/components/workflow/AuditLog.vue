@@ -2,7 +2,8 @@
   <!-- 需求①：基于 data_change_log 的操作人流水账。
        r20 以操作人分区；r22 区内再按「同一次操作 (ref_id + op_time)」分批：同批字段(含新增)合并一块，不同时间仍分开。
        r23 批次头仅显示时间 (流水账)，不再单列审批节点动作标签 (如「订单主管审批-编辑」，那属于「审批节点」日志)。
-       status 视为普通字段成行展示。操作人统一取数据中心当前身份。 -->
+       status 视为普通字段成行展示。操作人统一取数据中心当前身份。
+       r27 关联 (N:M) 链接按「标签 + 目标名称」单值展示，不再显示 tag_id / order_tags#行号 / null → 2。 -->
   <div class="space-y-4">
     <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
       <RotateCw class="w-5 h-5 text-primary animate-spin" />
@@ -29,11 +30,11 @@
               <div v-for="c in b.changes" :key="c.id" class="space-y-1">
                 <div class="flex items-center gap-2 text-[11px]">
                   <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
-                  <span class="text-on-surface-variant font-semibold">{{ c.fieldName === 'deleted' ? '整行' : c.fieldName }}</span>
-                  <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+                  <span class="text-on-surface-variant font-semibold">{{ fieldText(c) }}</span>
+                  <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" />
+                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" />
                 </div>
               </div>
             </div>
@@ -48,9 +49,11 @@
 import { ref, watch, onMounted } from 'vue';
 import { RotateCw, User, Clock } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
+import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, relationValueText } from '../../utils/relationLog';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -64,14 +67,22 @@ const { formatStatus } = useDocStatus(() => props.moduleId);
 const loading = ref(false);
 const operatorGroups = ref([]);
 const rootTable = ref('');
+const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
 
 const load = async () => {
   if (!props.moduleId || props.recordId === null || props.recordId === undefined) { operatorGroups.value = []; return; }
   loading.value = true;
   try {
-    const rows = await auditApi.getLog(props.moduleId, props.recordId, props.role);
+    const [rows, meta] = await Promise.all([
+      auditApi.getLog(props.moduleId, props.recordId, props.role),
+      dataEngineApi.getModuleMeta(props.moduleId).catch(() => null),
+    ]);
     const list = Array.isArray(rows) ? rows : [];
-    rootTable.value = list[0]?.rootTable || '';
+    rootTable.value = list[0]?.rootTable || meta?.mainTable?.tableName || '';
+    // 关联 (N:M)：把「tag_id / order_tags#25 / 2」翻译成「标签 / 加急」，隐藏中间表物理行号
+    const relIndex = buildRelationIndex(meta);
+    await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    relations.value = relIndex;
     // 回放历史值，为每条变更标注类型 (新增/删除/修改) 与原值
     const annotated = annotateChangeTypes(list, rootTable.value);
     // 一级：以操作人分区 (operatorId 优先，其次操作人名，系统兜底)
@@ -103,9 +114,26 @@ const load = async () => {
   }
 };
 
+const relOf = (c) => relationOf(relations.value, c);
+// 关联链接展示为「标签」而非外键列名 tag_id；其余沿用列名，删除行=整行
+const fieldText = (c) => {
+  const rel = relOf(c);
+  if (rel) return rel.label;
+  return c.fieldName === 'deleted' ? '整行' : c.fieldName;
+};
+
 // status 视为普通字段：值用规范化文案 (在途显示节点名) 提升可读性，null 仍显示 null
-const beforeVal = (c) => (c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before)) : c.before);
-const afterVal = (c) => (c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue)) : c.newValue);
+// 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)，不再显示 null → 2
+const beforeVal = (c) => {
+  const rel = relOf(c);
+  if (rel) return c.fieldName === 'deleted' ? relationValueText(rel, relationTargetId(rel, c), c.masked) : null;
+  return c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before)) : c.before;
+};
+const afterVal = (c) => {
+  const rel = relOf(c);
+  if (rel) return relationValueText(rel, relationTargetId(rel, c), c.masked);
+  return c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue)) : c.newValue;
+};
 
 const fmtTime = (t) => {
   if (!t) return '';

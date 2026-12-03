@@ -1,5 +1,6 @@
 <template>
-  <!-- 需求③：审批节点区间内的变动汇总 (当前节点数据 vs 上个节点，修改了哪些字段) -->
+  <!-- 需求③：审批节点区间内的变动汇总 (当前节点数据 vs 上个节点，修改了哪些字段)
+       r27 关联 (N:M) 按目标 id 归并净变更，展示「标签 + 目标名称」(本节点内加了又删则不展示)。 -->
   <div class="space-y-5">
     <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
       <RotateCw class="w-5 h-5 text-primary animate-spin" />
@@ -30,10 +31,10 @@
               <div class="flex items-center gap-2 text-[11px]">
                 <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
                 <span class="text-on-surface-variant font-semibold">{{ fieldLabel(c) }}</span>
-                <span v-if="c.tableName !== rootTable" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+                <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
               </div>
               <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                <BeforeAfter :before="c.before" :after="c.after" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" />
+                <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" />
               </div>
             </div>
           </div>
@@ -55,6 +56,7 @@ import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -69,6 +71,7 @@ const loading = ref(false);
 const flows = ref([]);
 const rootTable = ref('');
 const labelMap = ref({});
+const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
 
 const load = async () => {
   if (!props.moduleId || props.recordId === null || props.recordId === undefined) { flows.value = []; return; }
@@ -87,6 +90,10 @@ const load = async () => {
     (meta?.mainTable?.fields || []).forEach(f => { lm[`${meta.mainTable.tableName}.${f.columnName}`] = f.label; });
     (meta?.subTables || []).forEach(s => (s.fields || []).forEach(f => { lm[`${s.tableName}.${f.columnName}`] = f.label; }));
     labelMap.value = lm;
+    // 关联 (N:M)：按「标签 + 目标名称」展示，并按目标 id (而非中间表物理行号) 归并净变更
+    const relIndex = buildRelationIndex(meta);
+    await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    relations.value = relIndex;
 
     // ref_id → 实例 映射
     const bizSet = new Set(logs.map(l => l.businessNo));
@@ -121,10 +128,19 @@ const load = async () => {
       if (e.fieldName === 'status') { node.statusResult = e.newValue; continue; }
       const isMain = e.tableName === rootTable.value;
       const deleted = e.fieldName === 'deleted';
-      const key = isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`;
+      const rel = relationOf(relIndex, e);
+      // 关联链接以「目标 id」为身份：中间表每次保存全删再插，物理行号不稳定，按行号会把同一个标签拆成两条。
+      // 脱敏条目目标 id 不可见 (***)，无法按目标归并，退回按物理行分列。
+      const key = rel
+        ? (e.masked ? `${e.tableName}:${e.recordId}:${e.fieldName}` : `${e.tableName}:link:${e.newValue}`)
+        : (isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`);
       const after = deleted ? null : e.newValue;
       let before;
-      if (deleted) {
+      if (deleted && rel) {
+        // 移除链接：原值=该目标 id (运行值优先，其次日志记录的被移除 id)
+        before = running.has(key) ? running.get(key) : e.newValue;
+        running.delete(key);
+      } else if (deleted) {
         // 删除行：由运行值重建被删行字段快照作原值 (与操作流水 annotateChangeTypes 一致)，并清除该行运行值
         const prefix = isMain ? 'main:' : `${e.tableName}:${e.recordId}:`;
         const snap = {};
@@ -135,7 +151,7 @@ const load = async () => {
         before = running.has(key) ? running.get(key) : null;
         running.set(key, after);
       }
-      const ck = `${e.tableName}:${e.recordId}:${e.fieldName}`;
+      const ck = rel ? key : `${e.tableName}:${e.recordId}:${e.fieldName}`;
       if (!node.changes.has(ck)) {
         node.changes.set(ck, { tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName, before, after, deleted, masked: !!e.masked });
       } else {
@@ -149,7 +165,11 @@ const load = async () => {
       const nodes = [];
       for (const n of f.nodes.values()) {
         const changes = [...n.changes.values()]
-          .filter(c => c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? ''))
+          .filter(c => {
+            // 关联链接：本节点内加了又移除 (原值本不存在) → 净无变化，不展示
+            if (relationOf(relIndex, c) && c.deleted && (c.before === null || c.before === undefined)) return false;
+            return c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? '');
+          })
           .map(c => ({ ...c, changeType: classifyChange(c.before, c.deleted) }));
         nodes.push({ nodeName: n.nodeName, statusResult: n.statusResult, operator: n.operator, opTime: n.opTime, changes });
       }
@@ -164,7 +184,21 @@ const load = async () => {
   }
 };
 
-const fieldLabel = (c) => labelMap.value[`${c.tableName}.${c.fieldName}`] || (c.fieldName === 'deleted' ? '整行' : c.fieldName);
+const relOf = (c) => relationOf(relations.value, c);
+const fieldLabel = (c) => {
+  const rel = relOf(c);
+  if (rel) return rel.label; // 关联链接展示「标签」而非 tag_id
+  return labelMap.value[`${c.tableName}.${c.fieldName}`] || (c.fieldName === 'deleted' ? '整行' : c.fieldName);
+};
+// 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)
+const beforeVal = (c) => {
+  const rel = relOf(c);
+  return rel ? (c.deleted ? relationValueText(rel, c.before, c.masked) : null) : c.before;
+};
+const afterVal = (c) => {
+  const rel = relOf(c);
+  return rel ? relationValueText(rel, c.after ?? c.before, c.masked) : c.after;
+};
 const fmtTime = (t) => {
   if (!t) return '';
   const d = new Date(t);
