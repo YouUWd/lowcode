@@ -30,11 +30,11 @@
             <div v-for="(c, ci) in node.changes" :key="ci" class="space-y-1">
               <div class="flex items-center gap-2 text-[11px]">
                 <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
-                <span class="text-on-surface-variant font-semibold">{{ fieldLabel(c) }}</span>
-                <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+                <span class="text-on-surface-variant font-semibold" :title="fieldTitle(c)">{{ fieldLabel(c) }}</span>
+                <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline" :title="c.tableName + '#' + c.recordId">[{{ rowChip(c) }}]</span>
               </div>
               <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" />
+                <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" :name-of="snapshotName(c)" />
               </div>
             </div>
           </div>
@@ -57,6 +57,7 @@ import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
+import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -70,7 +71,7 @@ const { formatStatus, badgeClass } = useDocStatus(() => props.moduleId);
 const loading = ref(false);
 const flows = ref([]);
 const rootTable = ref('');
-const labelMap = ref({});
+const labels = ref({ fields: new Map(), tables: new Map() }); // 字段标识 / 表显示名 (元数据配置)
 const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
 
 const load = async () => {
@@ -85,11 +86,8 @@ const load = async () => {
     const list = Array.isArray(rows) ? rows : [];
     const logs = Array.isArray(nodeLog) ? nodeLog : [];
     rootTable.value = meta?.mainTable?.tableName || list[0]?.rootTable || '';
-    // 字段标签映射 (主表 + 子表)
-    const lm = {};
-    (meta?.mainTable?.fields || []).forEach(f => { lm[`${meta.mainTable.tableName}.${f.columnName}`] = f.label; });
-    (meta?.subTables || []).forEach(s => (s.fields || []).forEach(f => { lm[`${s.tableName}.${f.columnName}`] = f.label; }));
-    labelMap.value = lm;
+    // 字段标识 / 表显示名映射 (主表 + 子表 + 关联参考表)，与操作流水共用同一解析工具
+    labels.value = buildLabelIndex(meta);
     // 关联 (N:M)：按「标签 + 目标名称」展示，并按目标 id (而非中间表物理行号) 归并净变更
     const relIndex = buildRelationIndex(meta);
     await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
@@ -188,8 +186,11 @@ const relOf = (c) => relationOf(relations.value, c);
 const fieldLabel = (c) => {
   const rel = relOf(c);
   if (rel) return rel.label; // 关联链接展示「标签」而非 tag_id
-  return labelMap.value[`${c.tableName}.${c.fieldName}`] || (c.fieldName === 'deleted' ? '整行' : c.fieldName);
+  return fieldLabelOf(labels.value, c);
 };
+const fieldTitle = (c) => physicalNameOf(c);
+const rowChip = (c) => `${tableLabelOf(labels.value, c.tableName)}#${c.recordId}`;
+const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
 // 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)
 const beforeVal = (c) => {
   const rel = relOf(c);

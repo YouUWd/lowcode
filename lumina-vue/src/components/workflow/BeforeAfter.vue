@@ -22,13 +22,21 @@ const props = defineProps({
   masked: { type: Boolean, default: false },
   deleted: { type: Boolean, default: false },
   single: { type: Boolean, default: false }, // 关联链接：只显示一个目标值 chip (新增翠绿 / 移除玫红删除线)
+  nameOf: { type: Function, default: null },  // 列名 → 字段标识：对象快照 (被删行原值) 按标识展示，不再裸露物理列名
 });
 
 // 空值(null/undefined)与空白字符串("")区分显示
 const fmt = (v) => {
   if (v === null || v === undefined) return 'null';
   if (v === '') return '""';
-  return typeof v === 'object' ? JSON.stringify(v) : String(v);
+  if (typeof v === 'object') {
+    // 被删行原值快照：有字段标识解析器时按「标识: 值」展示 (商品名称: 鞋子 · 单价: 300)，否则回退 JSON
+    if (!Array.isArray(v) && props.nameOf) {
+      return Object.entries(v).map(([k, val]) => `${props.nameOf(k)}: ${fmt(val)}`).join(' · ');
+    }
+    return JSON.stringify(v);
+  }
+  return String(v);
 };
 const beforeText = computed(() => fmt(props.before));
 const afterText = computed(() => (props.deleted ? '已删除' : fmt(props.after)));

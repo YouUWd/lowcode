@@ -30,11 +30,11 @@
               <div v-for="c in b.changes" :key="c.id" class="space-y-1">
                 <div class="flex items-center gap-2 text-[11px]">
                   <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold shrink-0" :class="changeTypeClass(c.changeType)">{{ changeTypeText(c.changeType) }}</span>
-                  <span class="text-on-surface-variant font-semibold">{{ fieldText(c) }}</span>
-                  <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline">[{{ c.tableName }}#{{ c.recordId }}]</span>
+                  <span class="text-on-surface-variant font-semibold" :title="fieldTitle(c)">{{ fieldText(c) }}</span>
+                  <span v-if="c.tableName !== rootTable && !relOf(c)" class="text-[9px] text-outline" :title="c.tableName + '#' + c.recordId">[{{ rowChip(c) }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" />
+                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" />
                 </div>
               </div>
             </div>
@@ -54,6 +54,7 @@ import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, relationValueText } from '../../utils/relationLog';
+import { buildLabelIndex, fieldLabelOf, tableLabelOf, physicalNameOf } from '../../utils/fieldLabel';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -68,6 +69,7 @@ const loading = ref(false);
 const operatorGroups = ref([]);
 const rootTable = ref('');
 const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
+const labels = ref({ fields: new Map(), tables: new Map() }); // 字段标识 / 表显示名 (元数据配置)
 
 const load = async () => {
   if (!props.moduleId || props.recordId === null || props.recordId === undefined) { operatorGroups.value = []; return; }
@@ -79,6 +81,8 @@ const load = async () => {
     ]);
     const list = Array.isArray(rows) ? rows : [];
     rootTable.value = list[0]?.rootTable || meta?.mainTable?.tableName || '';
+    // 字段名 → 元数据配置的字段标识 (remark → 备注)，表名 → 显示名 (order_items → 订单明细)
+    labels.value = buildLabelIndex(meta);
     // 关联 (N:M)：把「tag_id / order_tags#25 / 2」翻译成「标签 / 加急」，隐藏中间表物理行号
     const relIndex = buildRelationIndex(meta);
     await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
@@ -115,12 +119,18 @@ const load = async () => {
 };
 
 const relOf = (c) => relationOf(relations.value, c);
-// 关联链接展示为「标签」而非外键列名 tag_id；其余沿用列名，删除行=整行
+// 字段展示：关联链接=「标签」；其余取元数据配置的字段标识 (备注/金额/单据状态)，删除行=整行
 const fieldText = (c) => {
   const rel = relOf(c);
   if (rel) return rel.label;
-  return c.fieldName === 'deleted' ? '整行' : c.fieldName;
+  return fieldLabelOf(labels.value, c);
 };
+// 物理列名 (表.列) 悬停可见，便于对照数据库排查
+const fieldTitle = (c) => physicalNameOf(c);
+// 子表/明细行 chip 用表显示名 (订单明细#9)，物理表名悬停可见
+const rowChip = (c) => `${tableLabelOf(labels.value, c.tableName)}#${c.recordId}`;
+// 被删行原值快照的列名 → 字段标识
+const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
 
 // status 视为普通字段：值用规范化文案 (在途显示节点名) 提升可读性，null 仍显示 null
 // 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)，不再显示 null → 2

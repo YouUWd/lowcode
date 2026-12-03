@@ -1,6 +1,6 @@
 # 单据版本化 · 业务表调整方案（路线 A：业务表冗余版本行，业务库自包含）
 
-> 状态：**已实施并验证**（r29：草稿态语义确认并加固——保存＝仅更新表单内容（原地回读不重挂载、状态/版本/实例均不变），提交＝单据进入审批流程；底部常驻分工提示，见 §4.8 / §12）
+> 状态：**已实施并验证**（r30：日志字段名统一转换为元数据配置的**字段标识**（`field_meta.label`）与表显示名（`table_meta.display_name`），含被删行原值快照；物理列名悬停可见，见 §4.9 / §12）
 > 决策：引入跨版本不变的**逻辑 id** + 从 1 递增的 **version**；版本即真实业务行，全链路复用引擎查询/脱敏/渲染。
 > 修订 r2：移除 `is_current` —— 当前版本可由 version + 状态推导（§4.1）。
 > 修订 r4：复用现有 `orders.status` 承载生命周期（不新增 doc_status）。
@@ -313,6 +313,23 @@ WHERE status <> -99
 - 提交审批「变更事由」与驳回「驳回理由」由 `window.prompt` 改为**底部内联输入行**（输入框 + 确认/取消，Enter 确认、Esc 取消），
   不遮挡页面、无需模态框。表单独立模式的「取消/关闭」只保留在头部，底部不再重复。
 
+### 4.9 日志字段标识与配置入口（r30）
+
+日志表 `data_change_log.field_name` 存的是**物理列名**（`remark` / `amount` / `tag_id`），展示时统一转换为元数据里配置的**字段标识**：
+
+| 展示元素 | 取值来源 | 配置入口 |
+|---|---|---|
+| 字段标识（备注 / 金额 / 单据状态 / 单价…） | `field_meta.label` → 模块元数据 `fields[].label` | **ER 图模型页 `/diagram`** → 选中表 → 右侧 Inspector「字段」区每行的**「标签」**输入框 → 保存（`POST /api/diagram` → `saveSchema` 更新 `field_meta.label`） |
+| 表显示名（订单明细#9） | `table_meta.display_name` → 元数据 `tableNameLabel` | 同页 Inspector 的**「显示名称」** |
+| 关联字段（标签 + 目标名称） | `relation.rightTableLabel` + 右表 `displayField`（r27） | 关系定义 + 右表字段标识 |
+| 被删行原值快照 | 同上字段标识逐列渲染（`商品名称: 鞋子 · 数量: 2 · 单价: 300`） | 同字段标识 |
+
+- 共用工具 **`utils/fieldLabel.js`**：`buildLabelIndex(meta)`（主表 + 子表 + 关联参考表）、`fieldLabelOf`（`deleted`→「整行」）、`tableLabelOf`（去「表」后缀）、`physicalNameOf`。
+  **操作流水 `AuditLog` 与节点变动 `NodeChangeSummary` 共用同一解析器**（此前操作流水直接显示物理列名、节点变动自建 labelMap，两处不一致）。
+- **物理列名不丢**：字段名与行 chip 的 `title` 悬停显示 `orders.remark` / `order_items#19`，便于对照数据库排查。
+- `BeforeAfter` 新增 `nameOf` 解析器入参：对象快照（被删行原值）按「标识: 值」展示，不再裸露 `{"product_name":...}` JSON。
+- 未配置 label 时后端 `getModuleMeta` 已回退为列名，前端再兜底一次，不会出现空白字段名。
+
 ## 5. 业务库 data_change_log（r7：唯一字段级审计表）
 
 用户提供 MySQL DDL，SQLite 适配：`json→TEXT`（JSON 序列化值）、`datetime(3)→ISO 毫秒文本`、`bigint→INTEGER`。
@@ -464,7 +481,19 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 无需改动：VersionHistory 消费契约（versionNo/status/isCurrent/source/changeSummary/operator/createdAt）保持；
   operator 现为解析后的展示名（identity 映射对未知值原样透传）；ChangeDiff 消费 fields/changedCount/driftFields/hasBaseline 保持。
 
-## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试 + r26 提交携带标签明细 + r27 关联变更友好展示 + r28 底部动作栏与保存提交拆分 + r29 草稿保存/提交语义加固，全部通过）
+## 12. 验证（r7 全量 + r8 变更入口 + r9 状态规范化 + r10 审批中编辑 + r11 审批视图 UI + r12 三类日志 + r13 版本切换器 + r14 节点日志过滤编辑 + r15 变更类型标注 + r16 操作流水原值 + r17 原值新值高对比 + r18 chip 缩进与空值区分 + r19 空字符串删除线修复 + r20 操作人分区与 status 普通字段 + r21 编辑员刷新死循环修复 + r22 操作人统一与批次合并 + r23 流水账去节点标签 + r24 明细修改按行 id + r25 节点变动删除原值与端到端测试 + r26 提交携带标签明细 + r27 关联变更友好展示 + r28 底部动作栏与保存提交拆分 + r29 草稿保存/提交语义加固 + r30 日志字段标识转换，全部通过）
+
+**r30（日志字段名 → 配置的字段标识，前端）**
+- 需求：日志里把字段名转换为**字段标识**，并确认标识的配置入口（见 §4.9：`field_meta.label`，ER 图模型页 Inspector「标签」；表显示名为「显示名称」）。
+- 改动：新增共用 `utils/fieldLabel.js`；`AuditLog`（原样显示物理列名）与 `NodeChangeSummary`（原自建 labelMap）统一改用它；
+  行 chip 由 `order_items#19` 改为 `订单明细#19`；`BeforeAfter` 新增 `nameOf`，被删行原值快照按「标识: 值」渲染；物理列名保留在 `title` 悬停。
+- **验证（jsdom 挂载真实两视图 + 真实后端；探针覆盖主表/明细/关联/删除行/status）**：
+  - 操作流水与节点变动均渲染 `订单号 / 客户ID / 金额 / 备注 / 商品名称 / 数量 / 单价 / 单据状态 / 标签`，**可见文本不含任何物理列名**；
+  - 明细 chip 全部为 `订单明细#18/19/20`，`title` 仍为 `order_items.product_name`、`order_items#19`；
+  - 删除行渲染 `[删除] 整行 [订单明细#19] 商品名称: 鞋子 · 数量: 2 · 单价: 300 → 已删除`（不再是 JSON 裸列名）；
+  - **配置联动实测**：把 `order_items.qty` 的 `field_meta.label` 临时改为「数量(件)」→ 两视图立即显示「数量(件)」（含删除快照），随后**已还原为「数量」**并复核；
+  - 用户预览真实单据 order2 的流水渲染为 `[新增] 备注 … / [新增] 标签 特价 / [修改] 备注 … / [删除] 标签 特价`。
+- 前端 build 0；探针（logical_id 18 及其唯一实例）精确清理；用户 order2/order3 数据未受影响，临时改动的字段标识已还原。
 
 **r29（草稿态「保存＝更新表单 / 提交＝进入审批」语义确认与加固，前端）**
 - 用户明确：草稿状态下有保存和提交两个按钮，**保存只进行表单更新，提交则让单据进入审批流程**。r28 的拆分已符合，本轮做语义加固与逐条验证。
