@@ -1,13 +1,17 @@
 <template>
-  <div class="bg-surface rounded-2xl p-8 shadow-[0px_4px_24px_rgba(25,28,29,0.04)] border border-outline-variant/30 max-w-4xl mx-auto">
-    <!-- Form Header -->
-    <div class="border-b border-outline-variant/35 pb-5 mb-6 flex items-center justify-between">
+  <div class="bg-surface rounded-2xl p-8 shadow-[0px_4px_24px_rgba(25,28,29,0.04)] border border-outline-variant/30 w-full">
+    <!-- Form Header (嵌入模式由外层渲染头部) -->
+    <div v-if="!embedded" class="border-b border-outline-variant/35 pb-5 mb-6 flex items-center justify-between">
       <h3 class="text-lg font-bold text-on-surface flex items-center gap-2 font-headline">
         <FileText class="text-primary w-5 h-5" />
-        <span>{{ isEditMode ? '编辑' : '新建' }}{{ metaData.name || '数据' }}</span>
+        <span>{{ readonly ? '查看' : (changeMode ? '变更' : (approvalEditMode ? '审批编辑' : (isEditMode ? '编辑' : '新建'))) }}{{ metaData.name || '数据' }}</span>
+        <span v-if="readonly && version !== null" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">版本 v{{ version }}</span>
+        <span v-if="changeMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-primary/10 text-primary border border-primary/20">变更副本 · 生成新版本</span>
+        <span v-else-if="approvalEditMode" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">{{ docStatusLabel }} · 可编辑</span>
+        <span v-else-if="isFrozen" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">{{ docStatusLabel }} · 已归档冻结</span>
       </h3>
-      <button @click="$emit('cancel')" class="px-4 py-1.5 border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg hover:bg-surface-container transition-colors cursor-pointer">
-        取消
+      <button type="button" @click="$emit('cancel')" :class="actionClass('outline')">
+        {{ formLocked ? '关闭' : '取消' }}
       </button>
     </div>
 
@@ -18,24 +22,63 @@
     </div>
     
     <form v-else @submit.prevent="handleSubmit" class="space-y-8">
+      <!-- 冻结只读提示：引导点击「变更」复刻当前版本 -->
+      <div v-if="isFrozen && !changeMode" class="flex items-start gap-2.5 bg-surface-container-low border border-outline-variant/40 rounded-xl px-4 py-3">
+        <Lock class="w-4 h-4 text-outline mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          该单据已归档冻结（{{ docStatusLabel }}），数据只读、不可直接修改。点击下方「变更」复刻当前版本
+          <span class="font-bold">v{{ currentVersionNo }}</span> 的数据，编辑保存后将生成新单据（新版本）。
+        </p>
+      </div>
+      <!-- 变更副本提示：基于当前版本复刻，保存生成新版本 -->
+      <div v-if="changeMode" class="flex items-start gap-2.5 bg-primary/5 border border-primary/25 rounded-xl px-4 py-3">
+        <Copy class="w-4 h-4 text-primary mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          正在基于当前版本 <span class="font-bold text-primary">v{{ currentVersionNo }}</span> 创建变更副本。编辑后保存将生成新版本并提交审批，原归档版本保持不变。
+        </p>
+      </div>
+      <!-- 审批中编辑提示：当前审批节点相关人员可编辑，保存待下一节点确认 -->
+      <div v-if="approvalEditMode" class="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+        <Link class="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+        <p class="text-xs text-on-surface-variant leading-relaxed">
+          单据处于 <span class="font-bold text-amber-700">{{ currentNodeName || docStatusLabel }}</span>。您是当前审批节点的相关人员且有编辑权限，
+          可直接修改表单；点击「保存修改」更新审批提案（不推进节点），修改后的值将待下一节点审批人确认。
+        </p>
+      </div>
+
       <!-- 1. Main Table Fields Group -->
       <div class="space-y-4">
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
-          主表信息 ({{ metaData.mainTable?.tableName }})
+          主表信息 ({{ metaData.mainTable?.tableNameLabel || metaData.mainTable?.tableName }})
         </h4>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div v-for="field in mainTableFields" :key="field.columnName" class="space-y-1.5">
             <div class="flex justify-between items-center">
               <label class="text-sm font-semibold text-on-surface-variant flex items-center gap-1">
                 <span>{{ field.label }}</span>
-                <span v-if="isFieldRequired(field.columnName)" class="text-error font-bold">*</span>
+                <span v-if="field.required" class="text-error font-bold">*</span>
               </label>
               <span v-if="!isFieldWritable(metaData.mainTable.tableName, field.columnName)" class="text-[10px] text-outline bg-surface-container-high px-1.5 py-0.5 rounded">只读</span>
             </div>
             
+            <!-- 由元数据指定的 N:1/1:1 参考字段：显示名称，值为实际关联键 -->
+            <template v-if="referenceFor(field.columnName)">
+              <select
+                :value="formData[metaData.mainTable.tableName][field.columnName] ?? ''"
+                :disabled="!isFieldWritable(metaData.mainTable.tableName, field.columnName) || referenceLoading[referenceFor(field.columnName).tableName] || referenceErrors[referenceFor(field.columnName).tableName] || formData[metaData.mainTable.tableName][field.columnName] === '***'"
+                @change="selectReference(referenceFor(field.columnName), $event.target.value)"
+                class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary disabled:opacity-50"
+              >
+                <option value="">请选择{{ referenceFor(field.columnName).tableNameLabel || field.label }}</option>
+                <option v-if="referenceMissing(referenceFor(field.columnName))" :value="formData[metaData.mainTable.tableName][field.columnName]" disabled>当前关联不可用</option>
+                <option v-for="option in referenceOptions[referenceFor(field.columnName).tableName] || []" :key="option[referenceFor(field.columnName).targetField]" :value="option[referenceFor(field.columnName).targetField]">{{ option[referenceFor(field.columnName).displayField] }}</option>
+              </select>
+              <p v-if="referenceErrors[referenceFor(field.columnName).tableName]" class="text-xs text-error">关联选项加载失败，请重试</p>
+              <button v-if="referenceErrors[referenceFor(field.columnName).tableName]" type="button" class="text-xs text-primary" @click="loadReferenceOptions(referenceFor(field.columnName))">重新加载</button>
+            </template>
             <!-- String Input -->
             <input 
-              v-if="field.dataType === 'STRING' && field.columnName !== 'remark'"
+              v-else-if="field.dataType === 'STRING' && !isLongTextField(field.columnName)"
               v-model="formData[metaData.mainTable?.tableName][field.columnName]"
               type="text"
               class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow disabled:opacity-50 disabled:bg-surface-container-high"
@@ -43,9 +86,9 @@
               :placeholder="`请输入${field.label}`"
             />
             
-            <!-- Textarea for remark / description -->
+            <!-- Textarea for long text (remark / description / comment / note) -->
             <textarea
-              v-else-if="field.columnName === 'remark'"
+              v-else-if="field.dataType === 'STRING' && isLongTextField(field.columnName)"
               v-model="formData[metaData.mainTable?.tableName][field.columnName]"
               rows="3"
               class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow disabled:opacity-50 disabled:bg-surface-container-high resize-none"
@@ -88,25 +131,26 @@
             <div v-for="field in t.fields" :key="field.columnName" class="space-y-1">
               <label class="text-xs font-bold text-on-surface-variant flex items-center gap-1.5">
                 <Link class="w-3.5 h-3.5 text-secondary" />
-                <span>{{ t.tableName }} - {{ field.label }}</span>
+                <span>{{ t.tableNameLabel || t.tableName }} - {{ field.label }}</span>
               </label>
               <div class="px-3.5 py-2 bg-surface-container-high/60 border border-outline-variant/30 rounded-xl text-sm text-outline select-none font-mono">
-                {{ formData[t.tableName]?.[field.columnName] || '关联生成，提交后更新' }}
+                {{ referenceValue(t, field) }}
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 3. SUB Tables Group (1:N One-to-Many cascade items) -->
-      <div v-for="sub in metaData.subTables" :key="sub.tableName" class="space-y-4">
+      <!-- 3. SUB Tables Group (1:N One-to-Many cascade items; N:M 中间表不在此编辑) -->
+      <div v-for="sub in editableSubTables" :key="sub.tableName" class="space-y-4">
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
-            {{ sub.tableName }} 明细列表 (1:N 一对多子表)
+            {{ sub.tableNameLabel || sub.tableName }} 明细列表 (1:N 一对多子表)
           </h4>
           <button 
+            v-if="!formLocked"
             type="button" 
-            @click="addSubRow(sub.tableName)" 
+            @click="addSubRow(sub.tableName)"
             class="px-3 py-1 bg-primary/10 text-primary text-xs font-bold rounded-lg hover:bg-primary/15 transition-colors flex items-center gap-1 cursor-pointer"
           >
             <Plus class="w-3.5 h-3.5" />
@@ -118,7 +162,9 @@
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="bg-surface-container-low text-xs font-bold text-on-surface-variant border-b border-outline-variant/35">
-                <th v-for="field in getSubFields(sub)" :key="field.columnName" class="px-4 py-3 font-semibold">{{ field.label }}</th>
+                <th v-for="field in getSubFields(sub)" :key="field.columnName" class="px-4 py-3 font-semibold">
+                  {{ field.label }}<span v-if="field.required" class="text-error font-bold ml-0.5">*</span>
+                </th>
                 <th class="px-4 py-3 text-center w-[80px]">操作</th>
               </tr>
             </thead>
@@ -147,7 +193,7 @@
                   />
                 </td>
                 <td class="px-4 py-2 text-center">
-                  <button type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
+                  <button v-if="!formLocked" type="button" @click="removeSubRow(sub.tableName, idx)" class="text-error hover:text-error/80 p-1 rounded hover:bg-error/5 transition-colors cursor-pointer">
                     <Trash2 class="w-3.5 h-3.5" />
                   </button>
                 </td>
@@ -160,7 +206,7 @@
       <!-- 4. N:M RELATION Group (Tags or Junction table relations) -->
       <div v-for="rel in metaData.relations" :key="rel.rightTable" class="space-y-4">
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
-          {{ rel.name }} 标签关联 (N:M 多对多)
+          {{ rel.rightTableLabel || rel.name }} 关联 (N:M 多对多)
         </h4>
         <div class="flex flex-wrap gap-3 p-4 rounded-xl border border-outline-variant/20 bg-surface-container-low/40">
           <div v-if="loadingRelationOptions[rel.rightTable]" class="text-xs text-outline flex items-center gap-1.5 py-1">
@@ -178,32 +224,38 @@
               <input 
                 type="checkbox"
                 class="hidden"
+                :disabled="formLocked"
                 :checked="isRelationChecked(rel.rightTable, opt.id)"
                 @change="toggleRelation(rel.rightTable, opt)"
               />
-              <span>{{ opt.name }}</span>
+              <span>{{ opt[rel.displayField || 'name'] }}</span>
             </label>
           </template>
         </div>
       </div>
 
-      <!-- Save Actions -->
-      <div class="border-t border-outline-variant/35 pt-6 flex justify-end gap-3">
-        <button 
-          type="button" 
-          @click="$emit('cancel')" 
-          class="px-5 py-2.5 text-sm font-semibold text-on-surface-variant hover:bg-surface-container rounded-xl transition-colors cursor-pointer"
-        >
-          取消
-        </button>
-        <button 
-          type="submit" 
-          :disabled="submitting"
-          class="px-8 py-2.5 bg-primary text-on-primary text-sm font-bold rounded-xl hover:bg-primary/95 shadow-md active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-        >
-          <Save class="w-4 h-4" />
-          <span>{{ isEditMode ? '验证并保存' : '确认创建' }}</span>
-        </button>
+      <!-- Save Actions (只读/嵌入模式隐藏；嵌入时由外层底部动作栏渲染)
+           统一小尺寸按钮语言 (utils/ui.js)；保存与提交审批始终为两个独立动作。 -->
+      <div v-if="!readonly && !embedded" class="border-t border-outline-variant/35 pt-4 space-y-2">
+        <InlineNotice />
+        <div class="flex items-center justify-end gap-2 flex-wrap">
+          <span v-if="footerHint" class="text-[11px] text-outline mr-auto flex items-center gap-1.5">
+            <Link class="w-3.5 h-3.5 shrink-0" />
+            {{ footerHint }}
+          </span>
+          <!-- 取消/关闭由表单头部提供，底部只放数据动作，避免重复 -->
+          <button
+            v-for="act in bottomActions" :key="act.key"
+            type="button"
+            @click="act.onClick"
+            :disabled="act.disabled"
+            :title="act.title || ''"
+            :class="actionClass(act.variant)"
+          >
+            <component :is="actionIcon(act.icon)" v-if="act.icon" class="w-3.5 h-3.5" />
+            {{ act.label }}
+          </button>
+        </div>
       </div>
     </form>
   </div>
@@ -211,8 +263,16 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue';
-import { FileText, RotateCw, Plus, Trash2, Save, Link } from 'lucide-vue-next';
+import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from 'lucide-vue-next';
+import InlineNotice from '../common/InlineNotice.vue';
+import { actionClass } from '../../utils/ui';
+import { notify, notifyError, notifySuccess, clearNotice } from '../../store/notice';
 import { dataEngineApi } from '../../api/dataEngine';
+import client from '../../api/client';
+import { useDocStatus } from '../../composables/useDocStatus';
+import { useApprovalEdit } from '../../composables/useApprovalEdit';
+import { workflowApi } from '../../api/workflow';
+import { appState } from '../../store/app';
 
 const props = defineProps({
   moduleId: {
@@ -226,10 +286,26 @@ const props = defineProps({
   activeRole: {
     type: String,
     default: 'viewer'
+  },
+  // 指定版本号 (版本化模块查看历史版本时传入)
+  version: {
+    type: [Number, String],
+    default: null
+  },
+  // 只读模式 (版本详情查看复用本表单渲染：全部字段禁用、隐藏写入动作)
+  readonly: {
+    type: Boolean,
+    default: false
+  },
+  // 嵌入模式 (单据审批视图 DocumentView 复用)：隐藏自带标题栏与底部动作栏，
+  // 由外层统一渲染头部/底部 (通过/驳回/日志 + 本表单暴露的数据保存动作)。
+  embedded: {
+    type: Boolean,
+    default: false
   }
 });
 
-const emit = defineEmits(['save-success', 'cancel']);
+const emit = defineEmits(['save-success', 'cancel', 'submit-approval', 'save-change-draft']);
 
 const isEditMode = computed(() => props.recordId !== null && props.recordId !== undefined);
 
@@ -242,16 +318,79 @@ const rolePermissions = ref([]); // Table fields bitmasks configured for this ro
 const formData = ref({});
 const relationOptions = reactive({}); // Available options for N:M relations
 const loadingRelationOptions = reactive({});
+const referenceOptions = reactive({});
+const referenceLoading = reactive({});
+const referenceErrors = reactive({});
+let referenceRequestGeneration = 0;
+
+// 主表是否版本化 (含 logical_id + version)
+const isVersioned = computed(() => {
+  const cols = (metaData.value.mainTable?.fields || []).map(f => f.columnName);
+  return cols.includes('logical_id') && cols.includes('version');
+});
+
+// 版本化主表的系统/生命周期列：表单不录入、不提交
+const VERSION_SYSTEM_COLUMNS = ['logical_id', 'version', 'status'];
 
 const mainTableFields = computed(() => {
   if (!metaData.value.mainTable) return [];
   // Exclude 'id', 'created_at', 'updated_at' from manual inputs
-  return metaData.value.mainTable.fields.filter(f => 
-    f.columnName !== 'id' && 
-    f.columnName !== 'created_at' && 
-    f.columnName !== 'updated_at'
-  );
+  const skip = ['id', 'created_at', 'updated_at'];
+  if (isVersioned.value) skip.push(...VERSION_SYSTEM_COLUMNS);
+  return metaData.value.mainTable.fields.filter(f => !skip.includes(f.columnName));
 });
+
+// 单据当前生命周期状态 (版本化)：0 草稿可直接保存；(0,99) 审批在途 / 99 完结归档 / -99 取消归档 → 禁直接保存
+const docStatus = computed(() => {
+  const t = metaData.value.mainTable?.tableName;
+  return Number(formData.value[t]?.status ?? 0);
+});
+const canDirectSave = computed(() => !isVersioned.value || docStatus.value === 0);
+const canSubmitApproval = computed(() => !isVersioned.value || !(docStatus.value > 0 && docStatus.value < 99));
+
+// 状态文案规范化（链感知：在途显示审批链节点名），与列表/版本历史一致。
+const { formatStatus: formatDocStatusLabel, badgeClass } = useDocStatus(() => props.moduleId);
+const docStatusLabel = computed(() => formatDocStatusLabel(docStatus.value));
+
+// ---------- 审批中编辑 ----------
+// 审批在途 (0<status<99) 时，当前审批节点的相关人员 (工作流身份可办理待办任务) 若有编辑权限，
+// 可编辑在途表单；保存更新提案 (工作版本行 + 实例 payload)，不推进节点，待下一节点确认。
+const { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, reloadApproval } =
+  useApprovalEdit(() => props.moduleId, () => props.recordId);
+const inFlight = computed(() =>
+  isVersioned.value && isEditMode.value && docStatus.value > 0 && docStatus.value < 99
+);
+// 审批中编辑模式下，字段权限取当前工作流角色 (审批角色已授予编辑权限)；否则取数据中心角色。
+const effectiveRole = computed(() =>
+  (inFlight.value && approvalEditable.value) ? approvalRole.value : props.activeRole
+);
+const approvalEditMode = computed(() => inFlight.value && approvalEditable.value);
+
+// ---------- 冻结单据「变更」模式 ----------
+// 已归档冻结 (99 审批完结 / -99 取消) 的单据默认只读锁定；点击「变更」复刻当前版本数据进入
+// 可编辑的变更副本，保存后提交审批生成新版本 (老归档版本保持不变)。
+const changeMode = ref(false);
+const isFrozen = computed(() =>
+  isVersioned.value && isEditMode.value && (docStatus.value === 99 || docStatus.value === -99)
+);
+// 表单整体锁定：只读查看 / 冻结且未进入变更模式 / 审批在途且非当前节点可编辑人员
+const formLocked = computed(() =>
+  props.readonly || (isFrozen.value && !changeMode.value) || (inFlight.value && !approvalEditable.value)
+);
+const currentVersionNo = computed(() => formData.value[metaData.value.mainTable?.tableName]?.version ?? null);
+
+const startChange = () => { changeMode.value = true; };
+const cancelChange = async () => {
+  changeMode.value = false;
+  // 丢弃变更副本上的编辑，恢复冻结只读视图
+  await loadRecordDetails();
+};
+
+// 可编辑子表由平台元数据的 editable 标志决定 (N:M 中间表 editable=false，
+// 写入统一走 relations 多选；平台已标注语义，前端不再自行推断)。
+const editableSubTables = computed(() =>
+  (metaData.value.subTables || []).filter(s => s.editable !== false)
+);
 
 // Helper to filter subTable columns, excluding PK and FK
 const getSubFields = (subTable) => {
@@ -263,14 +402,23 @@ const getSubFields = (subTable) => {
   );
 };
 
-// Check if a field is required (simple heuristic, could be extended via table_meta)
-const isFieldRequired = (fieldName) => {
-  return fieldName === 'order_no' || fieldName === 'name';
+// 必填校验由 field_meta.is_required 元数据驱动 (见 SQL 初始化脚本)，不再硬编码字段名。
+// 长文本字段使用 textarea 渲染的通用命名约定 (备注/描述/意见类字段)。
+const isLongTextField = (fieldName) => {
+  return /remark|description|comment|note/i.test(fieldName);
 };
+
+// 系统维护列：不由表单录入，也不随保存载荷提交 (后端自动注入/更新)
+const SYSTEM_COLUMNS = ['id', 'created_at', 'updated_at'];
 
 // Defensive UX permission validator (Unix-style mask validation)
 const isFieldWritable = (tableName, columnName, itemId = null) => {
-  if (props.activeRole === 'admin') return true;
+  if (formLocked.value) return false;
+  // 版本化主表的系统/生命周期列由平台/审批驱动，任何角色都不可直接写
+  if (isVersioned.value && tableName === metaData.value.mainTable?.tableName && VERSION_SYSTEM_COLUMNS.includes(columnName)) {
+    return false;
+  }
+  if (effectiveRole.value === 'admin') return true;
   
   // Find permission record in loaded rolePermissions
   const tablePerm = rolePermissions.value.find(t => t.tableName === tableName);
@@ -279,14 +427,34 @@ const isFieldWritable = (tableName, columnName, itemId = null) => {
   const fieldPerm = tablePerm.fields.find(f => f.columnName === columnName);
   if (!fieldPerm) return false;
 
-  const isRowUpdate = isEditMode.value || (itemId !== null && itemId !== undefined);
+  // 子表行按“行是否已存在”判定新增/修改位；主表按表单模式判定。
+  // (编辑主记录时新加的子行仍属 INSERT，与后端级联保存的校验口径一致)
+  const isSubTable = metaData.value.subTables.some(s => s.tableName === tableName);
+  const isRowUpdate = isSubTable
+    ? (itemId !== null && itemId !== undefined)
+    : isEditMode.value;
   const mask = isRowUpdate ? 1 : 2; // Bit 1 for update, Bit 2 for insert
   
   return (fieldPerm.perm & mask) !== 0;
 };
 
+// 当前角色在本表单中是否拥有任何可写字段 (viewer 等纯只读角色禁止提交)
+const hasAnyWritableField = computed(() => {
+  if (effectiveRole.value === 'admin') return true;
+  const tables = [metaData.value.mainTable, ...editableSubTables.value].filter(Boolean);
+  return tables.some(t => {
+    const tp = rolePermissions.value.find(x => x.tableName === t.tableName);
+    return tp && tp.fields.some(f =>
+      !SYSTEM_COLUMNS.includes(f.columnName) &&
+      f.columnName !== t.foreignKey &&
+      (f.perm & 3) !== 0
+    );
+  });
+});
+
 const loadMetadataAndPermissions = async () => {
   loadingMeta.value = true;
+  changeMode.value = false; // 切换单据/模块/角色或重载时退出变更模式
   try {
     // 1. Load lowcode metadata
     const metaRes = await dataEngineApi.getModuleMeta(props.moduleId);
@@ -294,8 +462,8 @@ const loadMetadataAndPermissions = async () => {
       metaData.value = metaRes;
     }
 
-    // 2. Load role bitmask permissions from admin configurations endpoint
-    const permRes = await clientGetPermissions(props.moduleId, props.activeRole);
+    // 2. Load role bitmask permissions (审批中编辑取当前工作流角色，否则数据中心角色)
+    const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
     if (permRes) {
       rolePermissions.value = permRes;
     }
@@ -337,6 +505,7 @@ const loadMetadataAndPermissions = async () => {
     if (isEditMode.value) {
       await loadRecordDetails();
     }
+    await reloadReferenceOptions();
   } catch (err) {
     console.error('加载表单初始化数据失败:', err);
   } finally {
@@ -347,18 +516,20 @@ const loadMetadataAndPermissions = async () => {
 // Helper function to call the backend permissions config endpoint
 const clientGetPermissions = async (moduleId, roleCode) => {
   try {
-    const res = await clientGet(`/admin/permission/${moduleId}/${roleCode}`);
-    return res;
+    return await client.get(`/admin/permission/${moduleId}/${roleCode}`);
   } catch (e) {
     console.warn('获取角色权限配置失败，降级为默认无配置', e);
     return [];
   }
 };
 
-const clientGet = async (url) => {
-  // Directly use frontend Axios client if accessible
-  const client = (await import('../../api/client')).default;
-  return client.get(url);
+// 仅重载字段权限 (不重置 formData / 不重读记录)。
+// 有效角色变化时只需刷新权限：若走完整 loadMetadataAndPermissions 会先把 formData 清空 (status→null)，
+// 使 docStatus→0、inFlight→false、effectiveRole 在 approvalRole 与 activeRole 之间来回翻转，
+// 进而反复触发本 watcher 造成「表单一直刷新」死循环 (审批在途单据 + 非 admin 数据中心角色时尤为明显)。
+const reloadPermissions = async () => {
+  const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
+  if (permRes) rolePermissions.value = permRes;
 };
 
 // Load details of the single record
@@ -368,6 +539,9 @@ const loadRecordDetails = async () => {
       id: props.recordId,
       with: []
     };
+    if (props.version !== null && props.version !== undefined) {
+      payload.version = Number(props.version);
+    }
     
     // Request child tables to be nested in response DTO
     metaData.value.subTables.forEach(s => {
@@ -381,7 +555,7 @@ const loadRecordDetails = async () => {
     });
 
 
-    const res = await dataEngineApi.query(props.moduleId, payload, props.activeRole);
+    const res = await dataEngineApi.query(props.moduleId, payload, effectiveRole.value);
     if (res) {
       // Merge values into formData
       Object.keys(res).forEach(key => {
@@ -393,29 +567,61 @@ const loadRecordDetails = async () => {
   }
 };
 
+// 主表参考字段由关系元数据指定，不依据字段名猜测。
+const referenceFor = (column) => (metaData.value.joinTables || []).find(j => j.sourceField === column);
+const referenceMissing = (join) => {
+  const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
+  return value != null && value !== '' && !(referenceOptions[join.tableName] || []).some(o => String(o[join.targetField]) === String(value));
+};
+const referenceValue = (join, field) => {
+  const value = formData.value[join.tableName]?.[field.columnName];
+  return value === null || value === undefined || value === '' ? '—' : value;
+};
+const selectReference = (join, value) => {
+  const row = (referenceOptions[join.tableName] || []).find(o => String(o[join.targetField]) === String(value));
+  // 保存关联键而不是标签；清除关联使用 null。
+  formData.value[metaData.value.mainTable.tableName][join.sourceField] = row ? row[join.targetField] : null;
+  formData.value[join.tableName] = row ? { ...row } : {};
+};
+const loadReferenceOptions = async (join, generation = referenceRequestGeneration) => {
+  const role = effectiveRole.value;
+  referenceLoading[join.tableName] = true;
+  referenceErrors[join.tableName] = false;
+  try {
+    const result = await dataEngineApi.getReferenceOptions(props.moduleId, join.tableName, role);
+    if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
+    referenceOptions[join.tableName] = Array.isArray(result) ? result : [];
+  } catch (e) {
+    if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
+    referenceOptions[join.tableName] = [];
+    referenceErrors[join.tableName] = true;
+  } finally {
+    if (generation === referenceRequestGeneration && role === effectiveRole.value) referenceLoading[join.tableName] = false;
+  }
+};
+const reloadReferenceOptions = async () => {
+  const generation = ++referenceRequestGeneration;
+  for (const join of metaData.value.joinTables || []) {
+    referenceOptions[join.tableName] = [];
+    // 角色变化时不保留旧权限下的参考资料。
+    formData.value[join.tableName] = {};
+  }
+  await Promise.all((metaData.value.joinTables || []).map(j => loadReferenceOptions(j, generation)));
+  if (generation !== referenceRequestGeneration) return;
+  for (const join of metaData.value.joinTables || []) {
+    const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
+    const row = (referenceOptions[join.tableName] || []).find(o => String(o[join.targetField]) === String(value));
+    if (row) formData.value[join.tableName] = { ...row };
+  }
+};
+
 // Lazy load master list of N:M options (e.g. tag options list)
+// 通过模块关系候选项接口按元数据加载右表全集，不再硬编码模块/表名。
 const loadRelationOptions = async (tableName) => {
   loadingRelationOptions[tableName] = true;
   try {
-    // If target table matches tags, load it from tags module/endpoint
-    // For this generic component, we query tags table using default viewer query
-    const res = await dataEngineApi.query(tableName === 'tags' ? 'order' : tableName, {
-      page: 1,
-      size: 50,
-      filters: []
-    }, 'viewer');
-    
-    if (res && res.rows) {
-      // Un-prefix columns for the selection list: e.g. tags_name -> name
-      relationOptions[tableName] = res.rows.map(row => {
-        const cleaned = {};
-        Object.keys(row).forEach(k => {
-          const field = k.replace(`${tableName}_`, '');
-          cleaned[field] = row[k];
-        });
-        return cleaned;
-      });
-    }
+    const res = await dataEngineApi.getRelationOptions(props.moduleId, tableName, effectiveRole.value);
+    relationOptions[tableName] = Array.isArray(res) ? res : [];
   } catch (err) {
     console.warn(`加载关系选项失败 [${tableName}]:`, err);
     relationOptions[tableName] = [];
@@ -460,22 +666,243 @@ const toggleRelation = (tableName, option) => {
   }
 };
 
+// ---------- 保存载荷构建与必填校验 ----------
+const isEmptyValue = (val) => val === null || val === undefined || val === '';
+
+// 数值输入归一化：空字符串 -> null，避免把 '' 写入数值列
+const normalizeValue = (field, val) => {
+  if ((field.dataType === 'NUMBER' || field.dataType === 'DECIMAL') && val === '') return null;
+  return val;
+};
+
+// 必填校验由 field_meta.is_required 驱动，仅校验当前场景可写的字段
+const validateRequired = () => {
+  const main = metaData.value.mainTable;
+  if (main) {
+    const mainObj = formData.value[main.tableName] || {};
+    for (const f of main.fields) {
+      if (!f.required || SYSTEM_COLUMNS.includes(f.columnName)) continue;
+      if (!isFieldWritable(main.tableName, f.columnName)) continue;
+      if (isEmptyValue(mainObj[f.columnName])) {
+        return `主表字段「${f.label}」为必填项`;
+      }
+    }
+  }
+  for (const sub of editableSubTables.value) {
+    const rows = formData.value[sub.tableName] || [];
+    for (let i = 0; i < rows.length; i++) {
+      for (const f of sub.fields) {
+        if (!f.required || SYSTEM_COLUMNS.includes(f.columnName) || f.columnName === sub.foreignKey) continue;
+        if (!isFieldWritable(sub.tableName, f.columnName, rows[i].id)) continue;
+        if (isEmptyValue(rows[i][f.columnName])) {
+          return `「${sub.tableNameLabel || sub.tableName}」第 ${i + 1} 行的「${f.label}」为必填项`;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+// 按列权限构建级联保存载荷：
+// - 仅携带当前场景可写的业务字段，剔除系统列 (id/时间戳/外键) 与脱敏值 '***'
+// - JOIN 参考表数据不提交 (后端只维护主表/子表/多对多中间表)
+// - 多对多关系仅提交 [{ id }]
+const buildSavePayload = () => {
+  const payload = {};
+  const main = metaData.value.mainTable;
+  if (main) {
+    const mainObj = formData.value[main.tableName] || {};
+    const mainPayload = {};
+    if (isEditMode.value && mainObj.id !== undefined && mainObj.id !== null) {
+      mainPayload.id = mainObj.id;
+    }
+    main.fields.forEach(f => {
+      if (SYSTEM_COLUMNS.includes(f.columnName)) return;
+      const val = mainObj[f.columnName];
+      if (val === undefined || val === '***') return;
+      if (!isFieldWritable(main.tableName, f.columnName)) return;
+      mainPayload[f.columnName] = normalizeValue(f, val);
+    });
+    payload[main.tableName] = mainPayload;
+  }
+
+  editableSubTables.value.forEach(sub => {
+    const rows = formData.value[sub.tableName] || [];
+    payload[sub.tableName] = rows.map(row => {
+      const item = {};
+      if (row.id !== undefined && row.id !== null) item.id = row.id;
+      sub.fields.forEach(f => {
+        if (SYSTEM_COLUMNS.includes(f.columnName) || f.columnName === sub.foreignKey) return;
+        const val = row[f.columnName];
+        if (val === undefined || val === '***') return;
+        if (!isFieldWritable(sub.tableName, f.columnName, row.id)) return;
+        item[f.columnName] = normalizeValue(f, val);
+      });
+      return item;
+    });
+  });
+
+  metaData.value.relations.forEach(rel => {
+    const list = formData.value[rel.rightTable] || [];
+    payload[rel.rightTable] = list
+      .filter(item => item && item.id !== undefined && item.id !== null)
+      .map(item => ({ id: item.id }));
+  });
+
+  return payload;
+};
+
+// 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (提交审批 / 保存变更草稿共用)
+const buildProposalPayload = () => {
+  const full = buildSavePayload();
+  const main = metaData.value.mainTable;
+  const mainFields = { ...(full[main.tableName] || {}) };
+  delete mainFields.id; // 逻辑 id 由后端按 recordId 定位，提案不携带
+  const payload = { ...mainFields };
+  editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
+  metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+  return payload;
+};
+
+// 保存变更草稿：冻结单据的变更副本落成 status=0 的草稿新版本，**不发起审批**。
+// 与「提交审批」拆分：可先反复保存草稿，确认无误后再单独提交。
+const saveChangeDraft = () => {
+  if (!hasAnyWritableField.value) {
+    notifyError('当前角色在本模块没有任何可写字段，无法保存。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) { notifyError(requiredError); return; }
+  if (!metaData.value.mainTable) return;
+  clearNotice();
+  emit('save-change-draft', { recordId: props.recordId, payload: buildProposalPayload() });
+};
+
+// 提交变更审批：将当前编辑值作为提案 (不直接落库)，由后端捕获修改前基线，审批通过后回写
+const submitApproval = () => {
+  if (!hasAnyWritableField.value) {
+    notifyError('当前角色在本模块没有任何可写字段，无法提交变更。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) {
+    notifyError(requiredError);
+    return;
+  }
+  const main = metaData.value.mainTable;
+  if (!main) return;
+  clearNotice();
+  // 提案须携带完整单据 (主表 + 子表明细 + 多对多关联)：无论草稿提交还是冻结「变更」，
+  // 提交前在表单上做的明细/标签编辑都随提案一并提交，避免「新选择的标签/明细未保存且无日志」。
+  emit('submit-approval', {
+    mainTable: main.tableName, recordId: props.recordId,
+    payload: buildProposalPayload(), isChange: changeMode.value,
+  });
+};
+
 const handleSubmit = async () => {
+  if (!hasAnyWritableField.value) {
+    notifyError('当前角色在本模块没有任何可写字段，无法提交保存。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) {
+    notifyError(requiredError);
+    return;
+  }
   submitting.value = true;
   try {
-    // Cascade Save
-    const res = await dataEngineApi.save(props.moduleId, formData.value, props.activeRole);
-    if (res) {
-      alert('保存成功');
+    // Cascade Save (仅提交权限允许且非脱敏的字段)。X-Role=effectiveRole 鉴权；X-Operator=数据中心当前人员 审计
+    const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value, appState.currentUser);
+    if (res !== undefined && res !== null) {
+      // 保存 = 只更新表单内容：原地回读落库值，不重挂载表单、不发起审批、不改单据状态
+      if (isEditMode.value) await loadRecordDetails();
+      notifySuccess(isEditMode.value
+        ? (isVersioned.value ? '已保存，单据仍为草稿；需要审批时再点「提交审批」。' : '已保存。')
+        : '已创建草稿，可继续编辑或提交审批。');
       emit('save-success', res);
     }
   } catch (err) {
     // Show validation error returned by backend
-    alert(err.response?.data?.message || '保存失败，请检查填写内容。');
+    notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
   } finally {
     submitting.value = false;
   }
 };
+
+// 审批中编辑保存：当前审批节点人员修改在途表单 → 更新提案 (工作版本行 + 实例 payload)，
+// 不推进节点、不离开表单，编辑后的值待下一节点审批人确认 (随后在审批面板「通过」流转)。
+const saveApprovalEdit = async () => {
+  if (!hasAnyWritableField.value) {
+    notifyError('当前身份在本模块没有任何可写字段，无法编辑。');
+    return;
+  }
+  const requiredError = validateRequired();
+  if (requiredError) { notifyError(requiredError); return; }
+  if (!approvalBusinessNo.value) { notifyError('未找到在途审批流程，无法保存编辑。'); return; }
+  submitting.value = true;
+  try {
+    // 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (与变更副本一致，避免丢字段)
+    const payload = buildProposalPayload();
+    // userId=工作流身份 (鉴权/路由)；operator=数据中心当前人员 (审计/展示操作人)
+    const routingUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
+    await workflowApi.updateProposal(approvalBusinessNo.value, payload, routingUser, undefined, appState.currentUser);
+    notifySuccess('修改已保存，将待下一节点审批人确认。');
+    await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
+    appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文
+  } catch (err) {
+    notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
+  } finally {
+    submitting.value = false;
+  }
+};
+
+// ---------- 底部数据动作 (嵌入模式由 DocumentView 渲染，独立模式由本表单底部渲染) ----------
+// 「保存」与「提交审批」始终是两个独立动作：保存只落库不发起流程，提交审批只发起流程。
+const bottomActions = computed(() => {
+  if (props.readonly) return [];
+  const busy = submitting.value;
+  const writable = hasAnyWritableField.value;
+  if (isFrozen.value && !changeMode.value) {
+    return [{ key: 'change', label: '变更', icon: 'Copy', variant: 'primary', disabled: !writable, onClick: startChange, title: '复刻当前版本进入可编辑的变更副本' }];
+  }
+  if (changeMode.value) {
+    return [
+      { key: 'cancelChange', label: '取消变更', variant: 'ghost', onClick: cancelChange },
+      { key: 'saveChangeDraft', label: busy ? '保存中…' : '保存草稿', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveChangeDraft, title: '把变更副本保存为草稿新版本，不发起审批' },
+      { key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable, onClick: submitApproval, title: '基于当前版本生成新版本并提交审批，原归档版本保持不变' },
+    ];
+  }
+  if (approvalEditMode.value) {
+    return [{ key: 'saveApprovalEdit', label: busy ? '保存中…' : '保存修改', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveApprovalEdit, title: '保存修改更新审批提案，不推进节点，待下一节点审批人确认' }];
+  }
+  const acts = [
+    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '仅更新表单内容并落库，单据保持草稿状态，不发起审批' : '创建草稿单据 (不发起审批)' },
+  ];
+  if (isEditMode.value) {
+    acts.push({ key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable || !canSubmitApproval.value, onClick: submitApproval, title: '让单据进入审批流程 (当前编辑内容随提交一并落库)，审批通过后归档生效' });
+  }
+  return acts;
+});
+const actionIcon = (name) => ({ Save, Send, Copy }[name] || Save);
+// 独立模式底部提示 (嵌入模式由外层 statusHint 渲染)
+const footerHint = computed(() => statusHint.value || (!hasAnyWritableField.value ? '当前角色为只读身份，无可写字段' : ''));
+const statusHint = computed(() => {
+  if (props.readonly) return '';
+  if (changeMode.value) return '变更副本：可先「保存草稿」，确认后再「提交审批」';
+  if (isFrozen.value && !changeMode.value) return '单据已归档冻结，数据只读';
+  if (approvalEditMode.value) return `${currentNodeName.value || docStatusLabel.value}：您可编辑，保存后待下一节点确认`;
+  if (inFlight.value && !approvalEditable.value) return `${docStatusLabel.value}，暂不可编辑或重复发起`;
+  if (!hasAnyWritableField.value) return '当前角色为只读身份，无可写字段';
+  // 草稿：明确两个动作的分工——保存只更新内容，提交才进入审批流程
+  if (isVersioned.value && isEditMode.value && docStatus.value === 0) return '草稿：保存仅更新表单内容，提交审批后进入审批流程';
+  return '';
+});
+
+defineExpose({
+  bottomActions, statusHint, submitting, docStatusLabel,
+  reload: loadMetadataAndPermissions,
+});
 
 watch(() => props.moduleId, () => {
   loadMetadataAndPermissions();
@@ -485,8 +912,11 @@ watch(() => props.recordId, () => {
   loadMetadataAndPermissions();
 });
 
-watch(() => props.activeRole, () => {
-  loadMetadataAndPermissions();
+// 有效角色变化 (数据中心角色切换 / 进入或退出审批中编辑) → 仅重新加载字段权限。
+// 不能走完整 loadMetadataAndPermissions：它会清空 formData 使 effectiveRole 翻转，触发本 watcher 死循环。
+watch(effectiveRole, () => {
+  reloadPermissions();
+  reloadReferenceOptions();
 });
 
 onMounted(() => {

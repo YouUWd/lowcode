@@ -1,49 +1,7 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { Knex } from 'knex';
 
-export type TransformerEnv = 'none' | 'backend' | 'frontend';
-
-export interface Mapping {
-  displayName: string;
-  logicalField: string;
-  physicalFields: Array<{
-    entity: string;
-    field: string;
-  }>;
-  transformer: string | null;
-  transformerEnv: TransformerEnv;
-  renderIcon: string;
-  renderType: string;
-}
-
 export type RelationType = '1:1' | '1:N' | 'N:1';
-
-export interface EntityRelation {
-  id: string;
-  name: string;
-  desc: string;
-  status: string;
-  relationType: RelationType;
-  joinCondition: {
-    left: string;
-    right: string;
-  };
-}
-
-export interface ModuleConfig {
-  id: string;
-  name: string;
-  desc: string;
-  entity: string;
-  count: number;
-  active: boolean;
-  primaryEntity: {
-    name: string;
-    desc: string;
-  };
-  entities: EntityRelation[];
-  mappings: Mapping[];
-}
 
 @Injectable()
 export class ModulesService {
@@ -79,6 +37,14 @@ export class ModulesService {
       });
     }
     return result;
+  }
+
+  /**
+   * 按 ID 读取模块基础记录 (轻量存在性校验，供模块维护接口使用)
+   */
+  async getModuleById(id: string): Promise<any | null> {
+    const row = await this.knex('module_meta').where('id', id).first();
+    return row || null;
   }
 
   /**
@@ -120,8 +86,36 @@ export class ModulesService {
         columnName: f.column_name,
         label: f.label || f.column_name,
         dataType: f.data_type,
+        required: !!f.is_required,
         queryOp: f.column_name === 'id' ? 'EQ' : (f.data_type === 'STRING' ? 'LIKE' : 'EQ')
       }));
+    };
+
+    // 平台约定：表的显示字段 = 第一个 STRING 型业务列 (排除主键/外键/时间戳)，
+    // 无则回退主键 id。供关系候选项标签、中间表外键显示名统一使用，
+    // 前端不再硬编码具体列名 (如 name)。
+    const pickDisplayField = (fields: any[]): string => {
+      const biz = fields.find(f =>
+        f.dataType === 'STRING' &&
+        f.columnName !== 'id' &&
+        !f.columnName.endsWith('_id') &&
+        f.columnName !== 'created_at' &&
+        f.columnName !== 'updated_at'
+      );
+      return biz ? biz.columnName : 'id';
+    };
+
+    // 明细抽屉应罗列的业务列 (排除系统列)；若过滤后为空则回退全部字段。
+    const pickDetailFields = (fields: any[]): string[] => {
+      const biz = fields
+        .filter(f =>
+          f.columnName !== 'id' &&
+          !f.columnName.endsWith('_id') &&
+          f.columnName !== 'created_at' &&
+          f.columnName !== 'updated_at'
+        )
+        .map(f => f.columnName);
+      return biz.length ? biz : fields.map(f => f.columnName);
     };
 
     const mainTableFields = await getFieldsForTable(mainTableMeta.id);
@@ -155,6 +149,12 @@ export class ModulesService {
             joinType: null,
             joinOn: null,
             foreignKey: relInfo.right,
+            // 平台语义标注：普通 1:N 子表可直接编辑，抽屉罗列业务列。
+            // 若随后被检出为 N:M 中间表，会在下方覆写为只读。
+            isJunction: false,
+            junctionFor: null,
+            editable: true,
+            detailFields: pickDetailFields(fields),
             fields: fields
           });
         } else if (relInfo.relationType === 'N:1' || relInfo.relationType === '1:1') {
@@ -166,6 +166,9 @@ export class ModulesService {
             queryType: 'JOIN',
             joinType: 'LEFT',
             joinOn: `${mainTableMeta.table_name}.${relInfo.left} = ${otherTable.table_name}.${relInfo.right}`,
+            sourceField: relInfo.left,
+            targetField: relInfo.right,
+            displayField: pickDisplayField(fields),
             foreignKey: null,
             fields: fields
           });
@@ -181,9 +184,11 @@ export class ModulesService {
           if (rightMeta.id === junctionMeta.id) continue;
           const rightRel = await this.resolveRelation(rightMeta.table_name, junctionMeta.table_name);
           if (rightRel && rightRel.relationType === '1:N') {
+              const rightFields = await getFieldsForTable(rightMeta.id);
               relations.push({
                 id: rightMeta.id,
                 name: rightMeta.table_name,
+                rightTableLabel: rightMeta.display_name || rightMeta.table_name,
                 leftTable: mainTableMeta.table_name,
                 rightTable: rightMeta.table_name,
                 junctionTable: junctionMeta.table_name,
@@ -191,10 +196,29 @@ export class ModulesService {
                 rightFk: rightRel.right,
                 leftJoinColumn: leftRel.left,
                 rightJoinColumn: rightRel.left,
-                junctionId: junctionMeta.id
+                junctionId: junctionMeta.id,
+                // 平台解析的显示字段：前端据此从真实数据行读取候选项/关联标签，
+                // 不在数据里掺合成字段，也不硬编码列名。
+                displayField: pickDisplayField(rightFields)
               });
           }
         }
+      }
+    }
+
+    // 平台职责：把中间表的语义角色显式标注进元数据，前端按标志通用渲染，
+    // 不再自行推断「哪个子表是中间表 / 是否可编辑 / 抽屉该显示哪些列」：
+    // - isJunction/junctionFor：标识中间表及其所属关系；
+    // - editable=false：写入统一走关系 (引擎保存时全删全插)，表单不渲染编辑网格；
+    // - detailFields=全部字段：明细抽屉完整罗列真实关联行 (含外键)。
+    // 查询始终返回表的真实数据结构 (配置列 + 权限脱敏)，不附加合成字段。
+    for (const rel of relations) {
+      const junctionSub = subTables.find(s => s.tableName === rel.junctionTable);
+      if (junctionSub) {
+        junctionSub.isJunction = true;
+        junctionSub.junctionFor = rel.name;
+        junctionSub.editable = false;
+        junctionSub.detailFields = junctionSub.fields.map(f => f.columnName);
       }
     }
 
@@ -249,114 +273,6 @@ export class ModulesService {
       }
     }
     return null;
-  }
-
-  /**
-   * 获取模块完整配置（包含实体和全量字段映射）
-   */
-  async getModuleConfig(id: string): Promise<ModuleConfig | null> {
-    console.log(`[模块服务] 查询模块配置: ${id}`);
-    
-    const dbModule = await this.knex('module_meta')
-      .where('id', id)
-      .first();
-
-    if (!dbModule) {
-      return null;
-    }
-
-    // 查询包含的表
-    const moduleTables = await this.knex('module_table_meta')
-      .join('table_meta', 'module_table_meta.table_meta_id', 'table_meta.id')
-      .where('module_table_meta.module_id', id)
-      .orderBy('module_table_meta.sort_order', 'asc')
-      .select('table_meta.*');
-
-    if (moduleTables.length === 0) {
-      return {
-        id: dbModule.id,
-        name: dbModule.name,
-        desc: dbModule.description,
-        entity: '',
-        count: 0,
-        active: true,
-        primaryEntity: { name: '', desc: '' },
-        entities: [],
-        mappings: [],
-      };
-    }
-
-    const primaryTable = moduleTables[0];
-    const associatedTables = moduleTables.slice(1);
-
-    const entities: EntityRelation[] = [];
-    const mappings: Mapping[] = [];
-
-    // 处理主表字段 (方案A：自动生成)
-    const primaryFields = await this.knex('field_meta').where('table_meta_id', primaryTable.id);
-    primaryFields.forEach(f => {
-      mappings.push({
-        displayName: f.label || f.column_name,
-        logicalField: f.column_name, // 主表字段名作为默认逻辑字段名
-        physicalFields: [{ entity: primaryTable.table_name, field: f.column_name }],
-        transformer: null,
-        transformerEnv: 'none',
-        renderIcon: '',
-        renderType: 'text',
-      });
-    });
-
-    // 处理关联表
-    for (const assocTable of associatedTables) {
-      // 尝试自动推断关系
-      const relInfo = await this.resolveRelation(primaryTable.table_name, assocTable.table_name);
-      
-      entities.push({
-        id: assocTable.id.toString(),
-        name: assocTable.table_name,
-        desc: assocTable.display_name || '',
-        status: 'active',
-        relationType: relInfo ? relInfo.relationType : '1:1',
-        joinCondition: {
-          left: relInfo ? relInfo.left : 'id', // 兜底
-          right: relInfo ? relInfo.right : 'id'
-        },
-      });
-
-      // 处理关联表字段 (方案A：自动生成)
-      const assocFields = await this.knex('field_meta').where('table_meta_id', assocTable.id);
-      assocFields.forEach(f => {
-        // 为了防止逻辑字段名冲突，加上表名作为前缀
-        const logicalName = `${assocTable.table_name}_${f.column_name}`;
-        mappings.push({
-          displayName: f.label ? `${assocTable.display_name}-${f.label}` : logicalName,
-          logicalField: logicalName, 
-          physicalFields: [{ entity: assocTable.table_name, field: f.column_name }],
-          transformer: null,
-          transformerEnv: 'none',
-          renderIcon: '',
-          renderType: 'text',
-        });
-      });
-    }
-
-    const config: ModuleConfig = {
-      id: dbModule.id,
-      name: dbModule.name,
-      desc: dbModule.description,
-      entity: primaryTable.table_name,
-      count: 0,
-      active: true,
-      primaryEntity: {
-        name: primaryTable.table_name,
-        desc: primaryTable.display_name || '',
-      },
-      entities,
-      mappings,
-    };
-
-    console.log(`[模块服务] 模块配置构建完成: ${id}`);
-    return config;
   }
 
   async addModule(moduleData: any): Promise<void> {
@@ -446,20 +362,12 @@ export class ModulesService {
     }
   }
 
-  async updateModuleEntity(moduleId: string, entityId: string, entityData: any): Promise<void> {
-    // 方案A下不需要更新实体关联（关系通过全局ER推断）
-  }
-
-  async deleteModuleEntity(moduleId: string, entityId: string): Promise<void> {
-    // entityId 在这里即为 table_meta_id
-    await this.knex('module_table_meta')
+  async deleteModuleEntity(moduleId: string, entityId: string): Promise<number> {
+    // entityId 在这里即为 table_meta_id；返回删除行数供调用方判定 404
+    return await this.knex('module_table_meta')
       .where('module_id', moduleId)
       .where('table_meta_id', entityId)
       .delete();
   }
 
-  // 废弃的接口方法（方案A：只读全量字段映射，不再需要自定义）
-  async addModuleField(moduleId: string, fieldData: any): Promise<void> {}
-  async updateModuleField(moduleId: string, logicalField: string, fieldData: any): Promise<void> {}
-  async deleteModuleField(moduleId: string, logicalField: string): Promise<void> {}
 }

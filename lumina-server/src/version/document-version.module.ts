@@ -1,0 +1,14 @@
+import { Module } from '@nestjs/common';
+import { DocumentVersionService } from './document-version.service';
+import { DocumentVersionController } from './document-version.controller';
+import { EngineModule } from '../engine/engine.module';
+import { ModulesModule } from '../modules/modules.module';
+import { DataChangeLogModule } from '../audit/data-change-log.module';
+
+@Module({
+  imports: [EngineModule, ModulesModule, DataChangeLogModule],
+  providers: [DocumentVersionService],
+  controllers: [DocumentVersionController],
+  exports: [DocumentVersionService],
+})
+export class DocumentVersionModule {}

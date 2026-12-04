@@ -10,7 +10,7 @@ import * as path from 'path';
  * 1. configDb (配置数据库): 存储模块配置、字段映射、权限配置等系统配置数据
  * 2. businessDb (业务数据库): 存储业务数据
  * 
- * 初始化方式：直接读取 doc/database/ 下的 SQL 脚本文件并执行。
+ * 初始化方式：直接读取 sql/ 下的 init_config.sql / init_business.sql 并执行。
  */
 @Injectable()
 export class DatabaseService {
@@ -87,6 +87,14 @@ export class DatabaseService {
       }
 
       await this.ensureOrderModuleAndWorkflow();
+      await this.ensureFieldRequiredColumn();
+      await this.ensureWorkflowRoles();
+      await this.ensureApproverEditPermission();
+      await this.ensureWorkflowApprovalConfig();
+      await this.ensureUserRegistry();
+      await this.ensureApprovalBaseline();
+      await this.ensureChangeVersionTables();
+      await this.ensureOrderVersioning();
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -109,16 +117,111 @@ export class DatabaseService {
   private async executeRawSql(db: Knex, sql: string) {
     const connection = await db.client.acquireConnection();
     try {
-      await new Promise<void>((resolve, reject) => {
-        // 对于 sqlite3 driver，connection 有 exec 方法可以执行包含多个用分号隔开的 SQL 语句
-        connection.exec(sql, (err: any) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+      // better-sqlite3 的 exec 为同步接口，使用同一连接执行完整脚本。
+      connection.exec(sql);
     } finally {
-      db.client.releaseConnection(connection);
+      await db.client.releaseConnection(connection);
     }
+  }
+
+  /**
+   * 兼容存量配置库：补充 field_meta.is_required 列，
+   * 并依据业务库物理 schema (NOT NULL 且无默认值的业务列) 回填必填标记。
+   * 幂等：列已存在时仅回填 is_required=0 且物理列必填的记录。
+   */
+  private async ensureFieldRequiredColumn(): Promise<void> {
+    const hasColumn = await this.configDb.schema.hasColumn('field_meta', 'is_required');
+    if (!hasColumn) {
+      await this.configDb.schema.alterTable('field_meta', (table) => {
+        table.integer('is_required').notNullable().defaultTo(0);
+      });
+      console.log('[数据库服务] ✓ field_meta 已补充 is_required 列');
+    }
+
+    const tables = await this.configDb('table_meta').select('id', 'table_name');
+    for (const t of tables) {
+      const exists = await this.businessDb.schema.hasTable(t.table_name);
+      if (!exists) continue;
+
+      const columns: Array<{ name: string; notnull: number; dflt_value: any; pk: number }> =
+        await this.businessDb.raw(`PRAGMA table_info(${t.table_name})`);
+
+      const requiredColumns = columns
+        .filter(c =>
+          c.pk === 0 &&
+          c.notnull === 1 &&
+          c.dflt_value === null &&
+          c.name !== 'id' &&
+          !c.name.endsWith('_id'),
+        )
+        .map(c => c.name);
+
+      if (requiredColumns.length > 0) {
+        await this.configDb('field_meta')
+          .where('table_meta_id', t.id)
+          .whereIn('column_name', requiredColumns)
+          .update({ is_required: 1 });
+      }
+    }
+  }
+
+  /**
+   * 兼容存量配置库：注册 Order 审批链使用的流程角色，
+   * 并授予全字段只读 (4) 权限，保证审批人可查阅订单上下文。
+   */
+  private async ensureWorkflowRoles(): Promise<void> {
+    const workflowRoles = [
+      { code: 'order_operator', name: '订单经办人' },
+      { code: 'order_manager', name: '订单主管' },
+      { code: 'finance_reviewer', name: '财务审核员' },
+    ];
+
+    await this.configDb.transaction(async (trx) => {
+      for (const role of workflowRoles) {
+        const existing = await trx('role').where('code', role.code).first();
+        if (!existing) {
+          await trx('role').insert(role);
+        }
+
+        const granted = await trx('field_permission')
+          .where('role_code', role.code)
+          .select('field_meta_id');
+        const grantedIds = new Set(granted.map((g: any) => g.field_meta_id));
+
+        const allFields = await trx('field_meta').select('id');
+        const missing = allFields
+          .filter((f: any) => !grantedIds.has(f.id))
+          .map((f: any) => ({ field_meta_id: f.id, role_code: role.code, perm_value: 4 }));
+
+        if (missing.length > 0) {
+          await trx('field_permission').insert(missing);
+        }
+      }
+    });
+  }
+
+  /**
+   * 审批中编辑：授予审批角色 (order_manager / finance_reviewer) 业务字段编辑权限 (读+改+增=7)，
+   * 系统/生命周期列保持只读 (4)。幂等——仅提升不足 7 的业务字段，不降级、不动系统列。
+   * 使「当前审批节点相关人员有编辑权限即可编辑表单」开箱可用 (仍受当前节点指派 + 在途门禁)。
+   */
+  private async ensureApproverEditPermission(): Promise<void> {
+    const approverRoles = ['order_manager', 'finance_reviewer'];
+    const systemCols = ['id', 'created_at', 'updated_at', 'logical_id', 'version', 'status'];
+    await this.configDb.transaction(async (trx) => {
+      const fields = await trx('field_meta').select('id', 'column_name');
+      const businessIds = fields
+        .filter((f: any) => !systemCols.includes(f.column_name))
+        .map((f: any) => f.id);
+      if (businessIds.length === 0) return;
+      for (const role of approverRoles) {
+        await trx('field_permission')
+          .where('role_code', role)
+          .whereIn('field_meta_id', businessIds)
+          .where('perm_value', '<', 7)
+          .update({ perm_value: 7 });
+      }
+    });
   }
 
   private async ensureOrderModuleAndWorkflow(): Promise<void> {
@@ -181,6 +284,9 @@ export class DatabaseService {
         node_name: '订单主管审批',
         node_type: 'user_task',
         role_target: 'order_manager',
+        approver_type: 'role',
+        approvers: JSON.stringify({ roles: ['order_manager'], users: [] }),
+        approve_mode: 'OR',
         re_approval_strategy: 'strict_reset',
       });
       const [financeNodeId] = await trx('sys_approval_chain_config').insert({
@@ -190,11 +296,228 @@ export class DatabaseService {
         node_name: '财务审核',
         node_type: 'user_task',
         role_target: 'finance_reviewer',
+        approver_type: 'role',
+        approvers: JSON.stringify({ roles: ['finance_reviewer'], users: [] }),
+        approve_mode: 'OR',
         re_approval_strategy: 'strict_reset',
       });
       await trx('sys_approval_chain_config')
         .where('id', managerNodeId)
         .update({ next_id: financeNodeId });
     });
+  }
+
+  /**
+   * 兼容存量配置库：为审批链配置补充审批人/审批模式列，为任务表补充指派对象列，
+   * 并按既有 role_target 回填审批人配置 (单角色或签)。幂等。
+   */
+  private async ensureWorkflowApprovalConfig(): Promise<void> {
+    const chainHasApproverType = await this.configDb.schema.hasColumn('sys_approval_chain_config', 'approver_type');
+    if (!chainHasApproverType) {
+      await this.configDb.schema.alterTable('sys_approval_chain_config', (table) => {
+        table.string('approver_type', 20).defaultTo('role');
+        table.text('approvers').nullable();
+        table.string('approve_mode', 10).defaultTo('OR');
+      });
+      console.log('[数据库服务] ✓ sys_approval_chain_config 已补充 approver_type/approvers/approve_mode 列');
+    }
+
+    const taskHasAssignee = await this.configDb.schema.hasColumn('sys_approval_task', 'assignee');
+    if (!taskHasAssignee) {
+      await this.configDb.schema.alterTable('sys_approval_task', (table) => {
+        table.string('assignee', 100).nullable();
+        table.string('assignee_type', 20).nullable();
+      });
+      console.log('[数据库服务] ✓ sys_approval_task 已补充 assignee/assignee_type 列');
+    }
+
+    // 回填：既有单角色节点 → 审批人配置 (role_target → roles[0])，默认或签
+    const legacyNodes = await this.configDb('sys_approval_chain_config')
+      .whereNull('approvers')
+      .whereNotNull('role_target');
+    for (const node of legacyNodes) {
+      await this.configDb('sys_approval_chain_config')
+        .where('id', node.id)
+        .update({
+          approver_type: node.approver_type || 'role',
+          approvers: JSON.stringify({ roles: [node.role_target], users: [] }),
+          approve_mode: node.approve_mode || 'OR',
+        });
+    }
+    if (legacyNodes.length > 0) {
+      console.log(`[数据库服务] ✓ 已回填 ${legacyNodes.length} 个审批节点的审批人配置`);
+    }
+  }
+
+  /**
+   * 字段级数据变更审计表 data_change_log (业务库，SQLite 适配用户提供的 MySQL DDL)：
+   * json→TEXT (存 JSON 序列化值)、datetime(3)→ISO 毫秒文本、bigint→INTEGER。
+   * 唯一审计表：移除 sys_document_change 与配置库旧表 sys_change_patch / sys_document_version。幂等。
+   */
+  private async ensureChangeVersionTables(): Promise<void> {
+    for (const legacy of ['sys_change_patch', 'sys_document_version']) {
+      if (await this.configDb.schema.hasTable(legacy)) {
+        await this.configDb.schema.dropTable(legacy);
+        console.log(`[数据库服务] ✓ 已移除配置库旧表 ${legacy} (变更记录下沉业务库)`);
+      }
+    }
+    if (await this.businessDb.schema.hasTable('sys_document_change')) {
+      await this.businessDb.schema.dropTable('sys_document_change');
+      console.log('[数据库服务] ✓ 已移除业务库 sys_document_change (由 data_change_log 统一字段级审计)');
+    }
+    const hasLog = await this.businessDb.schema.hasTable('data_change_log');
+    if (!hasLog) {
+      await this.businessDb.schema.createTable('data_change_log', (table) => {
+        table.increments('id').primary();
+        table.string('module_code', 64).notNullable().defaultTo('');
+        table.string('root_table', 64).notNullable().defaultTo('');
+        table.integer('root_id').notNullable();
+        table.string('table_name', 64).notNullable();
+        table.integer('record_id').notNullable();
+        table.string('field_name', 128).notNullable();
+        table.text('new_value').nullable();
+        table.integer('operator_id').nullable();
+        table.integer('mock_user_id').nullable();
+        table.integer('role_id').nullable();
+        table.string('source', 32).notNullable();
+        table.string('ref_id', 64).nullable();
+        table.string('label', 255).nullable();
+        table.string('op_time', 32).notNullable();
+      });
+      await this.businessDb.raw(`CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id)`);
+      console.log('[数据库服务] ✓ 已创建业务库 data_change_log 字段级审计表');
+    }
+  }
+
+  /**
+   * 兼容存量业务库：将 orders 升级为版本化主表 (logical_id + version + 数值 status)。
+   * SQLite 无法 ALTER 删除内联 UNIQUE / 改列类型，需重建表并回填 (首版 logical_id=id, version=1, status=0)。
+   * 同时为配置库补充 logical_id/version 字段元数据与权限。幂等：以 orders.logical_id 是否存在判定。
+   */
+  private async ensureOrderVersioning(): Promise<void> {
+    const hasOrders = await this.businessDb.schema.hasTable('orders');
+    if (!hasOrders) return;
+    const hasLogical = await this.businessDb.schema.hasColumn('orders', 'logical_id');
+    if (!hasLogical) {
+      await this.businessDb.raw(`CREATE TABLE orders_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        logical_id INTEGER NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        order_no VARCHAR(64) NOT NULL,
+        customer_id INTEGER,
+        amount DECIMAL(12,2) DEFAULT 0,
+        status INTEGER NOT NULL DEFAULT 0,
+        remark VARCHAR(512),
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`);
+      await this.businessDb.raw(`INSERT INTO orders_new (id, logical_id, version, order_no, customer_id, amount, status, remark, created_at, updated_at)
+        SELECT id, id, 1, order_no, customer_id, amount, 0, remark, created_at, updated_at FROM orders`);
+      await this.businessDb.raw(`DROP TABLE orders`);
+      await this.businessDb.raw(`ALTER TABLE orders_new RENAME TO orders`);
+      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_logical_version ON orders(logical_id, version)`);
+      await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 99`);
+      await this.businessDb.raw(`CREATE INDEX idx_orders_customer ON orders(customer_id)`);
+      await this.businessDb.raw(`CREATE INDEX idx_orders_status ON orders(status)`);
+      console.log('[数据库服务] ✓ orders 已升级为版本化主表 (logical_id/version/数值 status)');
+    }
+
+    // 生命周期归档值对齐 workflow 宏状态：100→99、-100→-99 (幂等)；重建「单在途」部分索引 (<99)
+    await this.businessDb.raw(`UPDATE orders SET status = 99 WHERE status = 100`);
+    await this.businessDb.raw(`UPDATE orders SET status = -99 WHERE status = -100`);
+    await this.businessDb.raw(`DROP INDEX IF EXISTS ux_orders_one_in_approval`);
+    await this.businessDb.raw(`CREATE UNIQUE INDEX ux_orders_one_in_approval ON orders(logical_id) WHERE status > 0 AND status < 99`);
+
+    // 配置库：补充 logical_id/version 字段元数据 + 权限，status 改数值类型
+    const ordersTable = await this.configDb('table_meta').where('table_name', 'orders').first();
+    if (ordersTable) {
+      for (const col of [{ name: 'logical_id', label: '逻辑ID' }, { name: 'version', label: '版本' }]) {
+        const exists = await this.configDb('field_meta')
+          .where({ table_meta_id: ordersTable.id, column_name: col.name }).first();
+        if (!exists) {
+          const [fid] = await this.configDb('field_meta').insert({
+            table_meta_id: ordersTable.id, column_name: col.name, label: col.label, data_type: 'NUMBER', is_required: 0,
+          });
+          const roles = await this.configDb('role').select('code');
+          for (const r of roles) {
+            await this.configDb('field_permission').insert({
+              field_meta_id: fid, role_code: r.code, perm_value: r.code === 'admin' ? 7 : 4,
+            });
+          }
+        }
+      }
+      await this.configDb('field_meta')
+        .where({ table_meta_id: ordersTable.id, column_name: 'status' })
+        .update({ data_type: 'NUMBER', label: '单据状态' });
+      // editor 对 status 降为只读 (生命周期由审批驱动)
+      const statusField = await this.configDb('field_meta')
+        .where({ table_meta_id: ordersTable.id, column_name: 'status' }).first();
+      if (statusField) {
+        await this.configDb('field_permission')
+          .where({ field_meta_id: statusField.id, role_code: 'editor' }).update({ perm_value: 4 });
+      }
+    }
+  }
+
+  /**
+   * 兼容存量配置库：为审批实例补充 baseline 列 (提交时业务快照，供变更对比)。幂等。
+   */
+  private async ensureApprovalBaseline(): Promise<void> {
+    const hasColumn = await this.configDb.schema.hasColumn('sys_approval_instance', 'baseline');
+    if (!hasColumn) {
+      await this.configDb.schema.alterTable('sys_approval_instance', (table) => {
+        table.text('baseline').nullable();
+      });
+      console.log('[数据库服务] ✓ 已为 sys_approval_instance 补充 baseline 列');
+    }
+  }
+
+  /**
+   * 兼容存量配置库：创建用户注册表 sys_user 并播种 (幂等)。
+   * 用户名录的事实来源，替代前端模拟身份与后端工作流临时桥接。
+   */
+  private async ensureUserRegistry(): Promise<void> {
+    // 同步种子角色显示名 (存量库可能仍是旧名 管理员/编辑员/查看员)，保证接口名录一致
+    const roleNames = [
+      { code: 'admin', name: '系统管理员' },
+      { code: 'editor', name: '订单编辑员' },
+      { code: 'viewer', name: '订单查看员' },
+      { code: 'order_operator', name: '订单经办人' },
+      { code: 'order_manager', name: '订单主管' },
+      { code: 'finance_reviewer', name: '财务审核员' },
+    ];
+    for (const r of roleNames) {
+      const updated = await this.configDb('role').where('code', r.code).whereNot('name', r.name).update({ name: r.name });
+      if (updated > 0) console.log(`[数据库服务] ✓ 已同步角色名称: ${r.code} → ${r.name}`);
+    }
+
+    const hasTable = await this.configDb.schema.hasTable('sys_user');
+    if (!hasTable) {
+      await this.configDb.schema.createTable('sys_user', (table) => {
+        table.increments('id').primary();
+        table.string('code', 64).notNullable().unique();
+        table.string('name', 128).notNullable();
+        table.string('role_code', 64).notNullable();
+        table.string('avatar_text', 16).nullable();
+        table.string('description', 255).nullable();
+        table.boolean('is_system').defaultTo(0);
+        table.timestamp('created_at').defaultTo(this.configDb.fn.now());
+        table.timestamp('updated_at').defaultTo(this.configDb.fn.now());
+      });
+      console.log('[数据库服务] ✓ 已创建 sys_user 用户注册表');
+    }
+
+    const count = await this.configDb('sys_user').count<{ count: number }[]>({ count: '*' }).first();
+    if (Number(count?.count ?? 0) === 0) {
+      await this.configDb('sys_user').insert([
+        { code: 'admin_sys', name: '系统管理员', role_code: 'admin', avatar_text: '管', description: '系统预置', is_system: 1 },
+        { code: 'order_editor', name: '订单编辑员', role_code: 'editor', avatar_text: '编', description: '订单业务操作', is_system: 0 },
+        { code: 'order_viewer', name: '订单查看员', role_code: 'viewer', avatar_text: '查', description: '订单数据查看', is_system: 0 },
+        { code: 'order_operator', name: '订单经办人', role_code: 'order_operator', avatar_text: '经', description: '提交订单申请', is_system: 0 },
+        { code: 'order_manager_user', name: '订单主管', role_code: 'order_manager', avatar_text: '主', description: '审核订单申请', is_system: 0 },
+        { code: 'finance_reviewer_user', name: '财务审核员', role_code: 'finance_reviewer', avatar_text: '财', description: '复核订单金额', is_system: 0 },
+      ]);
+      console.log('[数据库服务] ✓ 已播种系统用户名录');
+    }
   }
 }

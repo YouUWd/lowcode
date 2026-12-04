@@ -2,9 +2,15 @@
   <div @click="closeAllDropdowns" class="p-8 space-y-12 w-full animate-in fade-in duration-500">
     <!-- Main container click handler automatically dismisses active dropdowns -->
     
-    <!-- Header Action Section (按钮右对齐) -->
-    <div class="flex justify-end items-center mb-6 mt-[-1rem]" @click.stop>
-      
+    <!-- Header Action Section (模块标识 + 按钮右对齐) -->
+    <div class="flex justify-between items-center mb-6 mt-[-1rem]" @click.stop>
+      <!-- 当前设计作用的模块 -->
+      <div class="flex items-center gap-2 text-xs font-semibold text-on-surface-variant">
+        <span class="px-2 py-0.5 rounded-md bg-primary/5 text-primary border border-primary/10 font-mono">{{ moduleId }}</span>
+        <span>模块审批链设计</span>
+        <span v-if="loadingConfig" class="text-outline">加载中…</span>
+      </div>
+
       <!-- Action Buttons -->
       <div class="flex items-center gap-1.5">
         <button @click="resetNodes" 
@@ -12,10 +18,10 @@
           <Trash2 class="w-3.5 h-3.5" />
           清空
         </button>
-        <button @click="saveWorkflow" 
-                class="px-3 py-1 bg-primary text-on-primary text-xs font-semibold rounded shadow-sm hover:bg-primary/95 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer">
+        <button @click="saveWorkflow" :disabled="saving"
+                class="px-3 py-1 bg-primary text-on-primary text-xs font-semibold rounded shadow-sm hover:bg-primary/95 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
           <CheckCheck class="w-3.5 h-3.5" />
-          发布流程
+          {{ saving ? '发布中…' : '发布流程' }}
         </button>
       </div>
     </div>
@@ -77,12 +83,12 @@
                         <button @click="node.type = 'user_task'" 
                                 class="px-2.5 py-1 rounded-lg text-[9px] font-black tracking-wide transition-all flex items-center gap-1.5 cursor-pointer"
                                 :class="node.type === 'user_task' ? 'bg-white text-primary shadow-sm' : 'text-slate-500 hover:text-slate-700'">
-                          <User class="w-3 h-3" /> 单人审批
+                          <User class="w-3 h-3" /> 普通审批
                         </button>
                         <button @click="node.type = 'parallel_group'" 
                                 class="px-2.5 py-1 rounded-lg text-[9px] font-black tracking-wide transition-all flex items-center gap-1.5 cursor-pointer"
                                 :class="node.type === 'parallel_group' ? 'bg-white text-violet-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'">
-                          <GitBranch class="w-3 h-3" /> 并联协作
+                          <GitBranch class="w-3 h-3" /> 并行审批
                         </button>
                       </div>
                     </div>
@@ -494,7 +500,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { 
   UserCog, 
   Trash2, 
@@ -508,44 +514,50 @@ import {
   PlusCircle, 
   Plus, 
   Flag, 
-  BriefcaseBusiness,
-  ClipboardCheck,
-  Wallet,
+  GraduationCap,
   ChevronDown 
 } from 'lucide-vue-next';
+import {
+  DESIGNER_ROLES,
+  DESIGNER_USERS,
+  DEFAULT_APPROVER_ROLE,
+  DEFAULT_APPROVER_USER,
+  DEFAULT_BRANCH_ROLE,
+  DEFAULT_BRANCH_USER,
+} from '../../config/identity';
+import { workflowApi } from '../../api/workflow';
+import { modulesState } from '../../store/modules';
+import { invalidateChainNodes, ensureChainNodes } from '../../store/workflow';
 
-// 1. 统一指派与模拟角色名录配置
-const rolesConfig = [
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: BriefcaseBusiness },
-  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: ClipboardCheck },
-  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet }
-];
+// 设计器当前作用的模块 (取当前激活模块，缺省 Order 演示模块)
+const moduleId = computed(() => modulesState.activeModule?.id || 'Order');
+const saving = ref(false);
+const loadingConfig = ref(false);
+
+// 1. 统一指派与模拟角色名录配置 (来自 config/identity.js, 与 SQL role 种子对齐)
+const rolesConfig = DESIGNER_ROLES;
 
 // 2. 统一 Mock 用户人员名录配置
-const mockUsers = [
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: User, avatarText: '经' },
-  { val: 'order_manager_user', label: '订单主管', code: 'MGR', icon: User, avatarText: '主' },
-  { val: 'finance_reviewer_user', label: '财务审核员', code: 'FIN', icon: User, avatarText: '财' }
-];
+const mockUsers = DESIGNER_USERS;
 
 // 3. 响应式序列节点定义
 const nodes = ref([
   { 
     tempId: 1, 
-    name: '订单主管审批', 
+    name: '审批节点 1', 
     type: 'user_task', 
     approverType: 'role', 
-    roles: ['order_manager'], 
-    users: ['order_manager_user'],
+    roles: [DEFAULT_APPROVER_ROLE], 
+    users: [DEFAULT_APPROVER_USER],
     approveMode: 'OR'
   },
   { 
     tempId: 2, 
-    name: '财务审核', 
+    name: '审批节点 2', 
     type: 'user_task',
     approverType: 'role',
-    roles: ['finance_reviewer'],
-    users: ['finance_reviewer_user'],
+    roles: [DEFAULT_BRANCH_ROLE],
+    users: [DEFAULT_BRANCH_USER],
     approveMode: 'OR'
   }
 ]);
@@ -600,10 +612,10 @@ const getFilteredUsers = () => {
 
 const ensureNodeDefaults = (node) => {
   if (!node.roles || node.roles.length === 0) {
-    node.roles = ['order_manager'];
+    node.roles = [DEFAULT_APPROVER_ROLE];
   }
   if (!node.users || node.users.length === 0) {
-    node.users = ['order_manager_user'];
+    node.users = [DEFAULT_APPROVER_USER];
   }
   if (!node.approveMode) {
     node.approveMode = 'OR';
@@ -659,10 +671,10 @@ const removeUser = (node, userVal) => {
 // 6. 并联分支数据一致性初始化及 Toggle 处理器
 const ensureBranchDefaults = (branch) => {
   if (!branch.roles || branch.roles.length === 0) {
-    branch.roles = branch.role_target ? [branch.role_target] : ['finance_reviewer'];
+    branch.roles = branch.role_target ? [branch.role_target] : [DEFAULT_BRANCH_ROLE];
   }
   if (!branch.users || branch.users.length === 0) {
-    branch.users = ['finance_reviewer_user'];
+    branch.users = [DEFAULT_BRANCH_USER];
   }
   if (!branch.approverType) {
     branch.approverType = 'role';
@@ -724,8 +736,8 @@ const addNodeAt = (idx) => {
     name: '新审批步骤',
     type: 'user_task',
     approverType: 'role',
-    roles: ['order_manager'],
-    users: ['order_manager_user'],
+    roles: [DEFAULT_APPROVER_ROLE],
+    users: [DEFAULT_APPROVER_USER],
     approveMode: 'OR'
   });
 };
@@ -740,10 +752,10 @@ const addBranch = (nodeIdx) => {
   node.branches.push({ 
     branch_id: `b${Date.now()}`, 
     name: '协作子任务', 
-    role_target: 'finance_reviewer',
+    role_target: DEFAULT_BRANCH_ROLE,
     approverType: 'role',
-    roles: ['finance_reviewer'],
-    users: ['finance_reviewer_user'],
+    roles: [DEFAULT_BRANCH_ROLE],
+    users: [DEFAULT_BRANCH_USER],
     approveMode: 'OR'
   });
 };
@@ -761,17 +773,68 @@ const resetNodes = () => {
       name: '环节一：申请人自评', 
       type: 'user_task', 
       approverType: 'role', 
-      roles: ['order_manager'], 
-      users: ['order_manager_user'],
-      approveMode: 'OR'
+      roles: [DEFAULT_APPROVER_ROLE], 
+      users: [DEFAULT_APPROVER_USER], 
+      approveMode: 'OR' 
     }];
   }
 };
 
-const saveWorkflow = async () => {
-  console.log('[Workflow] Final Sequence Payload:', JSON.parse(JSON.stringify(nodes.value)));
-  alert('流程设计已更新。当前设计器尚未接入流程配置保存 API；要发布到运行中的审批流程，需要先实现后端配置接口。');
+// 7. 加载模块已有审批链配置 (后端 → 设计器节点结构)
+const loadConfig = async () => {
+  loadingConfig.value = true;
+  try {
+    const res = await workflowApi.getConfig(moduleId.value);
+    const remoteNodes = res?.nodes || [];
+    if (remoteNodes.length > 0) {
+      nodes.value = remoteNodes.map((n, i) => ({
+        tempId: n.id ?? `loaded-${i}`,
+        name: n.name,
+        type: n.type,
+        approverType: n.approverType || 'role',
+        roles: n.roles && n.roles.length ? [...n.roles] : [DEFAULT_APPROVER_ROLE],
+        users: n.users && n.users.length ? [...n.users] : [DEFAULT_APPROVER_USER],
+        approveMode: n.approveMode || 'OR',
+        branches: (n.branches || []).map(b => ({
+          branch_id: b.branch_id,
+          name: b.name,
+          role_target: b.role_target,
+          approverType: b.approverType || 'role',
+          roles: b.roles && b.roles.length ? [...b.roles] : [DEFAULT_BRANCH_ROLE],
+          users: b.users && b.users.length ? [...b.users] : [DEFAULT_BRANCH_USER],
+          approveMode: b.approveMode || 'OR',
+        })),
+      }));
+    }
+  } catch (e) {
+    console.error('[Workflow Designer] 加载审批链配置失败:', e);
+  } finally {
+    loadingConfig.value = false;
+  }
 };
+
+// 8. 发布流程：持久化到后端审批链配置 (整体替换 + 重新串链)
+const saveWorkflow = async () => {
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    const payload = JSON.parse(JSON.stringify(nodes.value));
+    await workflowApi.saveConfig(moduleId.value, payload);
+    // 审批链变更 → 失效并预热状态文案缓存，使列表/版本/表单的在途节点名即时刷新。
+    invalidateChainNodes(moduleId.value);
+    ensureChainNodes(moduleId.value, true);
+    alert(`流程已发布到模块「${moduleId.value}」，共 ${payload.length} 个节点。新发起的审批将按此配置执行。`);
+    await loadConfig();
+  } catch (e) {
+    const msg = e?.response?.data?.message || e?.message || '保存失败';
+    alert(`发布失败：${msg}`);
+    console.error('[Workflow Designer] 保存审批链配置失败:', e);
+  } finally {
+    saving.value = false;
+  }
+};
+
+onMounted(loadConfig);
 
 defineExpose({
   resetNodes,

@@ -1,6 +1,9 @@
 import axios from 'axios';
 
-const API_BASE = 'http://localhost:3001/api';
+// API 基地址不再写死 localhost：
+// - 默认走同源相对路径 /api，由 Vite dev server 代理到后端 (见 vite.config.js)；
+// - 部署时可通过 VITE_API_BASE 环境变量指向独立后端地址。
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const client = axios.create({
   baseURL: API_BASE,

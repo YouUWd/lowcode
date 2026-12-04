@@ -88,6 +88,11 @@
 
           <!-- Right: Task Dispatcher -->
           <div class="col-span-5 space-y-6">
+            <!-- 变更内容 (修改前→修改后)，审批人先看清改了什么再办理 -->
+            <div v-if="currentBizNo" class="bg-white border border-slate-200/80 rounded-[1.5rem] p-5 shadow-sm">
+              <ChangeDiff :businessNo="currentBizNo" :role="currentUserRole" />
+            </div>
+
             <h4 class="text-xs font-black text-on-surface uppercase tracking-widest font-headline flex items-center gap-2 text-on-surface">
               <ClipboardList class="w-4 h-4" /> 任务调度台
             </h4>
@@ -178,11 +183,10 @@ import {
   ClipboardList, 
   Lock, 
   CheckCircle2, 
-  XCircle, 
-  UserCog,
-  Wallet, 
-  Shield 
+  XCircle
 } from 'lucide-vue-next';
+import { getRoleLabel, getUserLabel } from '../../config/identity';
+import ChangeDiff from '../../components/workflow/ChangeDiff.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -219,13 +223,6 @@ watch([() => appState.currentWorkflowRole, () => appState.currentWorkflowUser, (
 
 const taskComments = ref({});
 const elements = shallowRef([]);
-
-const simulatorRoles = [
-  { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-500 bg-rose-50 border-rose-200' },
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: UserCog, color: 'text-sky-600 bg-sky-50 border-sky-200' },
-  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: UserCog, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' }
-];
 
 const quickComments = [
   '核对无误，同意批准。',
@@ -526,42 +523,27 @@ const getTargetRoleLabel = (task) => {
     const type = node.approverType || 'role';
     const mode = node.approveMode === 'AND' ? '会签' : '或签';
     if (type === 'user' && node.users && node.users.length) {
-      const userLabels = {
-        order_operator: '订单经办人',
-        order_manager_user: '订单主管',
-        finance_reviewer_user: '财务审核员'
-      };
-      return `${node.users.map(u => userLabels[u] || u).join(', ')} (${mode})`;
+      return `${node.users.map(u => getUserLabel(u)).join(', ')} (${mode})`;
     }
     if (node.roles && node.roles.length) {
-      const roleLabels = {
-        order_operator: '订单经办人',
-        order_manager: '订单主管',
-        finance_reviewer: '财务审核员'
-      };
-      return `${node.roles.map(r => roleLabels[r] || r).join(', ')} (${mode})`;
+      return `${node.roles.map(r => getRoleLabel(r)).join(', ')} (${mode})`;
     }
-    const roleLabels = {
-      order_operator: '订单经办人',
-      order_manager: '订单主管',
-      finance_reviewer: '财务审核员'
-    };
-    return roleLabels[node.role] || node.role || '未知';
+    return node.role ? getRoleLabel(node.role) : '未知';
   }
   const branches = node.branches || [];
   const branchRole = branches.find(x => x.branch_id == task.branchId || x.branch_id == task.branch_id)?.role_target || 'unknown';
-  const roleLabels = {
-    order_operator: '订单经办人',
-    order_manager: '订单主管',
-    finance_reviewer: '财务审核员'
-  };
-  return roleLabels[branchRole] || branchRole;
+  return getRoleLabel(branchRole);
 };
 
 const hasPermission = (task) => {
   if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
-  if (appState.simulationMode === 'user' && appState.currentWorkflowUser === 'admin_sys') return true;
-  
+  if (appState.simulationMode === 'user' && workflowUserToRoleMap[appState.currentWorkflowUser] === 'admin') return true;
+
+  // 优先按任务指派对象精确匹配 (引擎按审批人配置逐角色/逐人员生成任务)
+  if (task.assigneeType === 'role') return currentUserRole.value === task.assignee;
+  if (task.assigneeType === 'user') return currentUser.value === task.assignee;
+
+  // 兼容无指派的历史任务：回退到节点级判定
   const node = currentDetail.value?.nodes?.find(n => n.id == task.nodeId);
   if (!node) return false;
   

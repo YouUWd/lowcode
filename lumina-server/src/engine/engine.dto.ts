@@ -16,7 +16,8 @@ export class QueryWith {
 }
 
 export class QueryPayload {
-  id?: number | string; // If present, Detail Mode
+  id?: number | string; // If present, Detail Mode (versioned: id = logical_id)
+  version?: number;     // versioned detail: 指定版本号 (缺省取当前生效版本)
   page?: number;
   size?: number;
   filters?: QueryFilter[];

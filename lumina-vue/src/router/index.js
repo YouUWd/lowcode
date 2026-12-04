@@ -107,7 +107,7 @@ const routes = [
       breadcrumb: {
         parent: { name: 'workflow-list', title: '待办审批' },
         dynamicActive: true,
-        description: '定义并联协作配置，支持指派多角色/人员及或签会签流转'
+        description: '定义普通/并行审批节点，支持指派多角色/人员及或签会签流转'
       }
     },
     beforeEnter: (to, from, next) => {

@@ -16,10 +16,10 @@
 | `datasource_meta` | `id INTEGER` PK AUTOINCREMENT, `name VARCHAR(64)` UNIQUE NOT NULL, `db_type VARCHAR(16)` NOT NULL DEFAULT MYSQL, `host VARCHAR(128)` NOT NULL, `port INTEGER` NOT NULL, `schema_name VARCHAR(64)` NOT NULL, `username VARCHAR(64)` NOT NULL, `password_enc VARCHAR(512)` NOT NULL, `created_at DATETIME` NOT NULL | 数据源注册 |
 | `table_meta` | `id INTEGER` PK AUTOINCREMENT, `datasource_id INTEGER` NOT NULL FK→datasource_meta.id, `table_name VARCHAR(64)` NOT NULL, `display_name VARCHAR(128)`, `primary_column VARCHAR(64)`, `created_at DATETIME`, `updated_at DATETIME` | UNIQUE(datasource_id, table_name) |
 | `module_table_meta` | `id INTEGER` PK AUTOINCREMENT, `module_id VARCHAR(64)` NOT NULL FK→module_meta.id, `table_meta_id INTEGER` NOT NULL FK→table_meta.id, `sort_order INTEGER` NOT NULL DEFAULT 0 | UNIQUE(module_id, table_meta_id)，模块与表绑定 |
-| `field_meta` | `id INTEGER` PK AUTOINCREMENT, `table_meta_id INTEGER` NOT NULL FK→table_meta.id, `column_name VARCHAR(64)` NOT NULL, `label VARCHAR(64)`, `data_type VARCHAR(32)` NOT NULL, `created_at DATETIME`, `updated_at DATETIME` | UNIQUE(table_meta_id, column_name) |
+| `field_meta` | `id INTEGER` PK AUTOINCREMENT, `table_meta_id INTEGER` NOT NULL FK→table_meta.id, `column_name VARCHAR(64)` NOT NULL, `label VARCHAR(64)`, `data_type VARCHAR(32)` NOT NULL, `is_required INTEGER` NOT NULL DEFAULT 0, `created_at DATETIME`, `updated_at DATETIME` | UNIQUE(table_meta_id, column_name)；is_required 驱动前端必填校验 |
 | `relation` | `id INTEGER` PK AUTOINCREMENT, `name VARCHAR(64)` NOT NULL, `created_at DATETIME` | 关系主记录 |
 | `relation_field_meta` | `id INTEGER` PK AUTOINCREMENT, `relation_id INTEGER` NOT NULL FK→relation.id, `field_meta_id INTEGER` NOT NULL FK→field_meta.id, `cardinality VARCHAR(1)` NOT NULL | UNIQUE(relation_id, field_meta_id)，cardinality='1'/'N' |
-| `role` | `id INTEGER` PK AUTOINCREMENT, `code VARCHAR(64)` UNIQUE NOT NULL, `name VARCHAR(128)` | 角色定义 |
+| `role` | `id INTEGER` PK AUTOINCREMENT, `code VARCHAR(64)` UNIQUE NOT NULL, `name VARCHAR(128)` | 角色定义；种子含数据角色 admin/editor/viewer 与流程角色 order_operator/order_manager/finance_reviewer（流程角色全字段只读 4） |
 | `field_permission` | `id INTEGER` PK AUTOINCREMENT, `field_meta_id INTEGER` NOT NULL, `role_code VARCHAR(64)` NOT NULL, `perm_value INTEGER` NOT NULL | UNIQUE(field_meta_id, role_code)；DDL 未声明 FK |
 | `sys_approval_chain_config` | `id INTEGER` PK AUTOINCREMENT, `module_id VARCHAR(50)` NOT NULL, `up_id INTEGER`, `next_id INTEGER`, `node_name VARCHAR(100)` NOT NULL, `node_type VARCHAR(50)`, `approval_rule VARCHAR(50)`, `role_target VARCHAR(50)`, `role_approval_percent INTEGER`, `parallel_branches TEXT`, `re_approval_strategy VARCHAR(50)`, `condition VARCHAR(500)`, `is_jump BOOLEAN`, timestamps | 流程模板节点 |
 | `sys_approval_instance` | `business_no VARCHAR(50)` PK, `module_id VARCHAR(50)` NOT NULL, `title VARCHAR(255)` NOT NULL, `target_entity VARCHAR(100)`, `target_record_id VARCHAR(100)`, `action_type VARCHAR(50)`, `reason VARCHAR(500)`, `payload TEXT`, `macro_status INTEGER`, `submitter_id VARCHAR(50)` NOT NULL, timestamps | 审批实例 |
@@ -31,7 +31,7 @@
 | 表 | 字段 | 关系/说明 |
 |---|---|---|
 | `customer_profiles` | `id INTEGER` PK AUTOINCREMENT, `name VARCHAR(128)` NOT NULL, `level VARCHAR(32)` DEFAULT REGULAR, `contact_phone VARCHAR(32)` | SQL 未声明外键 |
-| `orders` | `id INTEGER` PK AUTOINCREMENT, `order_no VARCHAR(64)` NOT NULL, `customer_id INTEGER`, `amount DECIMAL(12,2)` DEFAULT 0, `status VARCHAR(32)` DEFAULT PENDING, `remark VARCHAR(512)`, `created_at DATETIME`, `updated_at DATETIME` | 对应配置关系中 customer_id→customer_profiles.id |
+| `orders` | `id INTEGER` PK AUTOINCREMENT, `order_no VARCHAR(64)` NOT NULL UNIQUE, `customer_id INTEGER`, `amount DECIMAL(12,2)` DEFAULT 0, `status VARCHAR(32)` DEFAULT PENDING, `remark VARCHAR(512)`, `created_at DATETIME`, `updated_at DATETIME` | 索引(customer_id)、索引(status)；对应配置关系中 customer_id→customer_profiles.id |
 | `order_items` | `id INTEGER` PK AUTOINCREMENT, `order_id INTEGER` NOT NULL, `product_name VARCHAR(128)` NOT NULL, `qty INTEGER` DEFAULT 1, `price DECIMAL(10,2)` DEFAULT 0, `created_at DATETIME` | 索引(order_id)，关系 orders.id→order_items.order_id |
 | `tags` | `id INTEGER` PK AUTOINCREMENT, `name VARCHAR(64)` NOT NULL | 标签实体 |
 | `order_tags` | `id INTEGER` PK AUTOINCREMENT, `order_id INTEGER` NOT NULL, `tag_id INTEGER` NOT NULL | 索引(order_id)、索引(tag_id)，中间表 |

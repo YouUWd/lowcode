@@ -2,10 +2,10 @@ import client from './client';
 
 export const workflowApi = {
   /**
-   * 获取所有流程实例
+   * 获取流程实例列表 (可按 moduleId/targetEntity/targetRecordId 过滤到具体单据)
    */
-  getInstances() {
-    return client.get('/workflow/instances');
+  getInstances(params) {
+    return client.get('/workflow/instances', { params });
   },
 
   /**
@@ -23,6 +23,22 @@ export const workflowApi = {
   },
 
   /**
+   * 单据级审批节点日志 (跨实例汇总 sys_approval_log：发起/通过/驳回/编辑)
+   */
+  getRecordLog(moduleId, recordId) {
+    return client.get(`/workflow/record-log/${moduleId}/${recordId}`);
+  },
+
+  /**
+   * 变更内容对比 (修改前→修改后)，按角色脱敏
+   */
+  getChanges(businessNo, roleCode) {
+    return client.get(`/workflow/changes/${businessNo}`, {
+      headers: { 'X-Role': roleCode }
+    });
+  },
+
+  /**
    * 发起审批流程
    */
   startProcess(payload) {
@@ -37,9 +53,30 @@ export const workflowApi = {
   },
 
   /**
-   * 模拟数据变更触发回退
+   * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点)
    */
-  mockDataChange(businessNo) {
-    return client.post(`/workflow/mock-data-change/${businessNo}`);
+  updateProposal(businessNo, payload, userId, comment, operator) {
+    return client.post(`/workflow/proposal/${businessNo}`, { payload, userId, comment, operator });
+  },
+
+  /**
+   * 模拟数据变更触发回退 (可指定目标分支 branchId)
+   */
+  mockDataChange(businessNo, branchId) {
+    return client.post(`/workflow/mock-data-change/${businessNo}`, branchId ? { branchId } : {});
+  },
+
+  /**
+   * 读取模块审批链配置 (设计器加载)
+   */
+  getConfig(moduleId) {
+    return client.get(`/workflow/config/${moduleId}`);
+  },
+
+  /**
+   * 保存模块审批链配置 (设计器发布)
+   */
+  saveConfig(moduleId, nodes) {
+    return client.put(`/workflow/config/${moduleId}`, { nodes });
   }
 };

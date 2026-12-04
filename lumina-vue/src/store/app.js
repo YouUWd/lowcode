@@ -1,27 +1,17 @@
 import { reactive, watch } from 'vue';
+import {
+  userToRoleMap,
+  roleToUserMap,
+  workflowUserToRoleMap,
+  workflowRoleToUserMap,
+} from '../config/identity';
 
-export const userToRoleMap = {
-  admin_sys: 'admin',
-  order_editor: 'editor',
-  order_viewer: 'viewer'
-};
-
-export const roleToUserMap = {
-  admin: 'admin_sys',
-  editor: 'order_editor',
-  viewer: 'order_viewer'
-};
-
-export const workflowUserToRoleMap = {
-  order_operator: 'order_operator',
-  order_manager_user: 'order_manager',
-  finance_reviewer_user: 'finance_reviewer'
-};
-
-export const workflowRoleToUserMap = {
-  order_operator: 'order_operator',
-  order_manager: 'order_manager_user',
-  finance_reviewer: 'finance_reviewer_user'
+// 身份名录统一维护在 config/identity.js，这里仅做转发导出以兼容既有调用方
+export {
+  userToRoleMap,
+  roleToUserMap,
+  workflowUserToRoleMap,
+  workflowRoleToUserMap,
 };
 
 export const appState = reactive({

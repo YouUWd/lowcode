@@ -74,7 +74,7 @@
                 {{ sub.tableNameLabel || sub.tableName }} (明细)
               </th>
               <th v-for="rel in metaData.relations" :key="rel.rightTable" class="px-6 py-4 font-semibold border-r border-outline-variant/10">
-                {{ rel.name }} (关联)
+                {{ rel.rightTableLabel || rel.name }} (关联)
               </th>
               <th class="px-6 py-4 text-center w-[150px] min-w-[150px] whitespace-nowrap">操作</th>
             </tr>
@@ -102,11 +102,15 @@
                 <span v-if="row[col.tableName]?.[col.fieldName] === '***'" class="px-2 py-0.5 bg-error/10 text-error text-xs rounded font-mono" title="列权限受限，数据已掩盖">
                   受限脱敏
                 </span>
-                <span v-else-if="col.fieldName === 'created_at' || col.fieldName === 'updated_at'" class="text-xs text-on-surface-variant font-mono">
+                <!-- 日期/金额按元数据 dataType 渲染，不再硬编码字段名 -->
+                <span v-else-if="col.dataType === 'DATETIME'" class="text-xs text-on-surface-variant font-mono">
                   {{ formatDate(row[col.tableName]?.[col.fieldName]) }}
                 </span>
-                <span v-else-if="typeof row[col.tableName]?.[col.fieldName] === 'number' && col.fieldName === 'amount'" class="font-semibold text-primary font-mono">
+                <span v-else-if="col.dataType === 'DECIMAL' && typeof row[col.tableName]?.[col.fieldName] === 'number'" class="font-semibold text-primary font-mono">
                   ￥{{ row[col.tableName]?.[col.fieldName].toFixed(2) }}
+                </span>
+                <span v-else-if="col.fieldName === 'status' && row[col.tableName]?.[col.fieldName] !== null && row[col.tableName]?.[col.fieldName] !== undefined" class="px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-tight" :class="getStatusBadgeClass(row[col.tableName]?.[col.fieldName])">
+                  {{ formatStatus(row[col.tableName]?.[col.fieldName]) }}
                 </span>
                 <span v-else class="text-on-surface">
                   {{ row[col.tableName]?.[col.fieldName] !== null && row[col.tableName]?.[col.fieldName] !== undefined ? row[col.tableName][col.fieldName] : '-' }}
@@ -135,7 +139,7 @@
                 <div class="flex flex-wrap gap-1.5 max-w-[200px]">
                   <template v-if="ensureArray(row[rel.rightTable]).length > 0">
                     <span v-for="tag in ensureArray(row[rel.rightTable])" :key="tag.id" class="px-2 py-0.5 bg-primary/5 text-primary text-[10px] font-semibold rounded border border-primary/10">
-                      {{ tag.name }}
+                      {{ tag[rel.displayField || 'name'] }}
                     </span>
                   </template>
                   <span v-else class="text-xs text-outline">-</span>
@@ -216,8 +220,11 @@
             <List class="w-4 h-4" />
           </div>
           <div>
-            <h3 class="text-sm font-bold text-on-surface">
+            <h3 class="text-sm font-bold text-on-surface flex items-center gap-2">
               {{ drawerSubMeta.tableNameLabel || drawerSubMeta.tableName }} 明细列表
+              <span v-if="drawerSubMeta.isJunction" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-secondary/10 text-secondary border border-secondary/20">
+                N:M 中间表 · 只读
+              </span>
             </h3>
             <p class="text-[10px] text-on-surface-variant font-medium mt-0.5">
               共查询到 {{ drawerItems.length }} 条明细项数据
@@ -253,8 +260,8 @@
                 </template>
                 <!-- Format status column -->
                 <template v-else-if="f.columnName === 'status'">
-                  <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold tracking-tight uppercase" :class="getStatusBadgeClass(item[f.columnName])">
-                    {{ item[f.columnName] }}
+                  <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold tracking-tight" :class="getStatusBadgeClass(item[f.columnName])">
+                    {{ formatStatus(item[f.columnName]) }}
                   </span>
                 </template>
                 <template v-else>
@@ -286,6 +293,9 @@ import {
   Trash2, Edit, ChevronLeft, ChevronRight, Inbox, List
 } from 'lucide-vue-next';
 import { dataEngineApi } from '../../api/dataEngine';
+import { setLoading } from '../../store/app';
+import { useDocStatus } from '../../composables/useDocStatus';
+import { docStatusTone } from '../../utils/docStatus';
 
 const props = defineProps({
   moduleId: {
@@ -303,6 +313,9 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['create', 'edit', 'delete-success', 'update:moduleId']);
+
+// 单据状态规范化显示：在途按审批链节点名（如「订单主管审批中」），徽章配色统一。
+const { formatStatus, badgeClass: docBadgeClass } = useDocStatus(() => props.moduleId);
 
 const loading = ref(false);
 const metaData = ref({ mainTable: null, subTables: [], joinTables: [], relations: [] });
@@ -347,16 +360,28 @@ const ensureArray = (val) => {
 // Filter out system ID/audit fields to display clean data in Hover Cards
 const getSubTableVisibleFields = (sub) => {
   if (!sub || !sub.fields) return [];
-  return sub.fields.filter(f => 
+  // 平台职责：明细抽屉显示哪些列由元数据 detailFields 决定
+  // (普通子表=业务列；N:M 中间表=全部字段)，前端只做通用渲染。
+  if (Array.isArray(sub.detailFields) && sub.detailFields.length > 0) {
+    return sub.detailFields
+      .map(cn => sub.fields.find(f => f.columnName === cn))
+      .filter(Boolean);
+  }
+  // 兼容旧元数据：按系统列约定过滤，过滤为空时回退全部字段。
+  const visible = sub.fields.filter(f => 
     f.columnName !== 'id' && 
     !f.columnName.endsWith('_id') &&
     f.columnName !== 'created_at' &&
     f.columnName !== 'updated_at'
   );
+  return visible.length > 0 ? visible : sub.fields;
 };
 
-// Map semantic status text to nice UI tags
+// 状态文案统一走 useDocStatus（链感知：在途显示审批链节点名），此处不再重复定义 formatStatus。
+
+// 徽章配色：数值生命周期状态走共享规范；非数值业务串保留通用语义映射。
 const getStatusBadgeClass = (status) => {
+  if (docStatusTone(status) !== 'unknown') return docBadgeClass(status);
   if (!status) return 'bg-slate-100 text-slate-600';
   const val = String(status).toUpperCase();
   if (['PAID', 'SUCCESS', 'APPROVED', 'ACTIVE', 'COMPLETED'].includes(val)) {
@@ -379,13 +404,15 @@ const columns = computed(() => {
   if (!metaData.value.mainTable) return [];
   const list = [];
   
-  // Add main table columns
+  // Add main table columns (隐藏版本系统列 logical_id/version，id 即对外逻辑 id)
   metaData.value.mainTable.fields.forEach(f => {
+    if (['logical_id', 'version'].includes(f.columnName)) return;
     list.push({
       key: `${metaData.value.mainTable.tableName}_${f.columnName}`,
       label: f.label || f.columnName,
       tableName: metaData.value.mainTable.tableName,
-      fieldName: f.columnName
+      fieldName: f.columnName,
+      dataType: f.dataType
     });
   });
 
@@ -396,7 +423,8 @@ const columns = computed(() => {
         key: `${t.tableName}_${f.columnName}`,
         label: f.label || f.columnName,
         tableName: t.tableName,
-        fieldName: f.columnName
+        fieldName: f.columnName,
+        dataType: f.dataType
       });
     });
   });
@@ -559,16 +587,15 @@ const formatDate = (dateStr) => {
 };
 
 const setLoadingState = (state) => {
-  // Simple loading handler if global store appState is accessible, else do nothing
-  try {
-    const { setLoading } = require('../../store/app');
-    setLoading(state);
-  } catch (e) {}
+  setLoading(state);
 };
 
 watch(() => props.moduleId, async () => {
+  // 切换模块时重置分页/排序/筛选，避免旧模块的排序字段泄漏到新查询
   await loadMetadata();
   pageState.page = 1;
+  sortState.field = '';
+  sortState.dir = 'DESC';
   loadData();
 });
 
