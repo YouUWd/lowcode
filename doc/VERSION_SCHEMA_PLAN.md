@@ -787,3 +787,7 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - 兼容处理：初始化多语句脚本改为同步 `exec`，连接在成功或失败时释放；连接保持旧驱动的外键检查关闭语义。数值传入审批文本 ID 时，新驱动可能写成 `110.0`，现写入前显式转字符串，并新增回归测试以保证按单据可查到审批日志。
 - 验证：隔离空库初始化与真实 API 创建、提交、关联及审计通过；现有库重启后真实 API 探针验证创建、提交、审批实例按 ID 查询、审批日志、关联及审计通过，探针按 ID/business_no 清理。订单、明细、关联、审计、审批实例/任务/日志与测试前快照逐行对比一致。旧结构订单迁移及子表关联、SQL 脚本出错释放连接、事务提交和回滚均有测试；后端构建、Jest 8/8 与覆盖率通过；前端构建、单测 6/6、JSDOM 挂载真实表单及审计组件连接现有 API 只读验证通过。
 - 安装与风险：隔离环境直接 `npm ci` 因沙箱无法下载 Node 头文件失败；指定 `npm_config_nodedir=/usr/local` 后干净安装、SQLite 查询通过，未出现本轮目标的弃用警告。当前环境 `npm audit --omit=dev` 为 0 项，全依赖仍有 34 项（1 low、27 moderate、5 high、1 critical），并非全部安全问题已解决。同步数据库调用可能阻塞事件循环；跨主版本 override 和其他自定义模块数据仍需目标环境回归，建议升级前备份。外键仍未强制校验，不应误认为本次启用了约束。
+
+### r40：Windows 安装报错说明
+
+用户报告 Windows Node 24 / npm 安装时 `node-gyp` 无法找到 Visual Studio，且 `node_modules` 清理遇到 EPERM。r39 未在 Windows 实机验证安装，之前对 Windows 环境的编译工具提示不够具体。当前 lockfile 安装路径可触发 better-sqlite3 的隐式构建检查，包内带预编译文件也不保证绕开工具检查；在 Linux 隔离环境 npm 11 重现该隐式构建及缺头文件失败。README 新增 Build Tools 的 C++ 工作负载、安装验证和仅限 node_modules 的占用处理说明。没有 Windows 实机，未声称此环境已验证。

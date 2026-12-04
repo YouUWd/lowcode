@@ -120,6 +120,21 @@ npm ci
 
 `better-sqlite3` 是原生模块。当前 npm 包在安装时可能需要 Python、C/C++ 编译器和与 Node 版本匹配的开发头文件；预编译可用性取决于平台和安装方式。受限网络如本机已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀再执行 `npm ci`，不要关闭 TLS 验证。驱动是同步的，长 SQL 查询可能阻塞 Node 事件循环，需要在目标环境评估负载。
 
+#### Windows 安装失败：找不到 Visual Studio
+
+如果出现 `node-gyp ERR! find VS`，且最后提示 `Could not find any Visual Studio installation to use`，请安装 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，在安装器中勾选 **使用 C++ 的桌面开发**，并确认包含 MSVC x64/x86 编译工具和 Windows SDK。也可使用包含该工作负载的完整 Visual Studio。安装完成后重新打开 PowerShell，再在 `lumina-server` 下运行：
+
+```powershell
+npm ci
+node -e "const db = new (require('better-sqlite3'))(':memory:'); console.log(db.prepare('select 1 as ok').get()); db.close()"
+npm run build
+npm test -- --runInBand
+```
+
+`better-sqlite3@13.2.0` 包内含 Windows x64 预编译文件，但当前 lockfile 安装路径仍可能触发 npm 的隐式 `node-gyp rebuild`，并在使用预编译文件前检查编译工具；不能据此保证无需 Build Tools。`Python` 和 Node 头文件下载成功也不代表 C++ 编译工具已就绪。
+
+如果同时有 `EPERM` 清理警告，先关闭后端、终端中的监视进程及可能占用 `node_modules` 的编辑器/杀毒扫描，再重试 `npm ci`。仍失败时确认当前目录是 `lumina-server`，只移除该目录下的 `node_modules` 后重试；**不要删除 `data` 或数据库文件**。必要时查看目录权限；不要为了绕过问题全局关闭安全软件。
+
 为消除测试覆盖率链上的旧版 glob，`overrides` 只将 `test-exclude` 的 glob 强制替换为 13.x（跨主版本，超出 test-exclude 7 声明范围）；升级上游后应复核并移除 override。已运行 Jest 与覆盖率测试，但不能保证所有 glob 使用场景兼容。SQLite 驱动切换保持原先外键检查关闭的行为，部署前请备份数据库并针对自定义模块和数据做回归。
 
 
