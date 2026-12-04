@@ -11,22 +11,36 @@ if (!fs.existsSync(dataDir)) {
   console.log('[数据库模块] 创建数据目录:', dataDir);
 }
 
+// 与原 sqlite3 驱动默认行为一致；切换驱动不改变已有关系约束语义。
+const sqlitePool = {
+  afterCreate(connection: any, done: (err: Error | null, conn: any) => void) {
+    try {
+      connection.pragma('foreign_keys = OFF');
+      done(null, connection);
+    } catch (error) {
+      done(error as Error, connection);
+    }
+  },
+};
+
 // Create config database Knex instance
 const configKnex = knex({
-  client: 'sqlite3',
+  client: 'better-sqlite3',
   connection: {
     filename: path.join(dataDir, 'config.db'),
   },
   useNullAsDefault: true,
+  pool: sqlitePool,
 });
 
 // Create business database Knex instance
 const businessKnex = knex({
-  client: 'sqlite3',
+  client: 'better-sqlite3',
   connection: {
     filename: path.join(dataDir, 'business.db'),
   },
   useNullAsDefault: true,
+  pool: sqlitePool,
 });
 
 /**

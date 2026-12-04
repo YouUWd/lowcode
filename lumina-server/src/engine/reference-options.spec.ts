@@ -12,7 +12,7 @@ describe('主表关联选择', () => {
   let service: EngineService;
   const readable = new Set(['orders.customer_id', 'customers.id', 'customers.name']);
   beforeAll(async () => {
-    db = knex({client:'sqlite3',connection:{filename:':memory:'},useNullAsDefault:true});
+    db = knex({client:'better-sqlite3',connection:{filename:':memory:'},useNullAsDefault:true});
     await db.schema.createTable('customers', t => { t.integer('id').primary(); t.string('name'); t.string('secret'); });
     await db('customers').insert([{id:1,name:'客户甲',secret:'hidden'},{id:2,name:'客户乙',secret:'hidden2'}]);
     const permissions = {getFieldPermissionsForRole: async () => new Map(), hasReadPermission: (_r: string,t: string,c: string) => readable.has(`${t}.${c}`)};

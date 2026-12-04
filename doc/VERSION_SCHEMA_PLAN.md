@@ -780,3 +780,10 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 - **调整**：移除未使用的 `nest-knexjs`，升级同一主版本内的 Jest / ts-jest，消除 `inflight` 和 `glob@7`，并将 Jest 直接依赖中的多个 `glob@10` 更新为 `glob@13`；锁文件中同步升级同一主版本的 Nest 核心组件及若干可兼容的间接依赖。未强制跨主版本替换 `sqlite3`、`test-exclude` 或 `tar`。
 - **仍需处理**：干净安装仍有 `prebuild-install@7.1.3` 和 `glob@10.5.0` 两条上游弃用警告；最终 `npm audit` 全部依赖为 35 项（1 low、27 moderate、6 high、1 critical），`--omit=dev` 为 1 项 high（`sqlite3 → tar@7.5.24`；公告涉及 tar 解包，是否可利用取决于具体使用场景）。不能将警告减少误称为安全问题全部解决；需后续评估上游修复或兼容性迁移。审计数量随公告变化。
 - **验证**：Node 22 下后端构建、Jest 4 项及覆盖率命令通过，重启后真实 API 新建/提交/查询/审计通过，jsdom 挂载真实表单和日志进行只读验证；探针订单 109 及其流程、日志按 ID / business_no 精确清理。隔离目录标准 `npm ci` 首次因沙箱证书/网络无法下载 sqlite3 预编译包和 nodejs.org 头文件而失败；使用本机匹配头文件 `npm_config_nodedir=/usr/local` 后在隔离目录干净安装并执行 SQLite 内存查询通过。没有关闭 TLS 校验。README 已纠正 Node 版本要求。
+
+### r39：按用户授权强制替换剩余弃用依赖
+
+- 根因：`sqlite3@6 → prebuild-install@7` 和测试链 `test-exclude@7 → glob@10` 带来弃用警告。经用户允许跨主版本替换，运行时换成 Knex 支持的 `better-sqlite3@13.2.0`；仅对 `test-exclude` 下的 glob 覆盖为 13.x，未全局强制其他包。Node 最低版本提高到 22。
+- 兼容处理：初始化多语句脚本改为同步 `exec`，连接在成功或失败时释放；连接保持旧驱动的外键检查关闭语义。数值传入审批文本 ID 时，新驱动可能写成 `110.0`，现写入前显式转字符串，并新增回归测试以保证按单据可查到审批日志。
+- 验证：隔离空库初始化与真实 API 创建、提交、关联及审计通过；现有库重启后真实 API 探针验证创建、提交、审批实例按 ID 查询、审批日志、关联及审计通过，探针按 ID/business_no 清理。订单、明细、关联、审计、审批实例/任务/日志与测试前快照逐行对比一致。旧结构订单迁移及子表关联、SQL 脚本出错释放连接、事务提交和回滚均有测试；后端构建、Jest 8/8 与覆盖率通过；前端构建、单测 6/6、JSDOM 挂载真实表单及审计组件连接现有 API 只读验证通过。
+- 安装与风险：隔离环境直接 `npm ci` 因沙箱无法下载 Node 头文件失败；指定 `npm_config_nodedir=/usr/local` 后干净安装、SQLite 查询通过，未出现本轮目标的弃用警告。当前环境 `npm audit --omit=dev` 为 0 项，全依赖仍有 34 项（1 low、27 moderate、5 high、1 critical），并非全部安全问题已解决。同步数据库调用可能阻塞事件循环；跨主版本 override 和其他自定义模块数据仍需目标环境回归，建议升级前备份。外键仍未强制校验，不应误认为本次启用了约束。

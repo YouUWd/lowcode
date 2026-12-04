@@ -114,7 +114,8 @@ export class WorkflowService {
         module_id: data.moduleId,
         title: `${data.moduleId} 业务流转申请`,
         target_entity: data.targetEntity,
-        target_record_id: data.targetRecordId,
+        // 文本列需显式转换：新驱动绑定数字时 SQLite 会将整数转成 "110.0"。
+        target_record_id: data.targetRecordId == null ? null : String(data.targetRecordId),
         action_type: data.actionType,
         reason: data.reason,
         payload: data.payload ? JSON.stringify(data.payload) : null,

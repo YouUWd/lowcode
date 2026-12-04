@@ -95,7 +95,7 @@ GET /api/query/order
 - **NestJS 11.0.1** - 渐进式 Node.js 框架
 - **TypeScript 5.7.3** - 类型安全的 JavaScript 超集
 - **Knex.js 3.2.9** - SQL 查询构建器
-- **sqlite3 6.x** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
+- **better-sqlite3 13.x** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
 
 ### 开发工具
 - **ESLint** - 代码质量检查
@@ -109,7 +109,7 @@ GET /api/query/order
 
 ### 环境要求
 
-- Node.js 20.17+（20.x），或 Node.js 22 / 24 LTS；推荐 Node.js 22 LTS。`sqlite3@6` 至少需要 20.17，测试工具不支持 Node.js 21 / 23。
+- Node.js 22 或更高版本；推荐 Node.js 22 / 24 LTS。`better-sqlite3@13` 要求 Node.js >=22。
 - npm >= 9.0.0
 
 ### 安装依赖
@@ -118,9 +118,9 @@ GET /api/query/order
 npm ci
 ```
 
-`sqlite3` 是原生模块，安装需要匹配平台的预编译文件；预编译不可用时需要 Python、C/C++ 编译工具以及与 Node 版本匹配的开发头文件。受限网络中如本机已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀后重新执行 `npm ci`；不要为了绕过下载问题关闭 TLS 验证。
+`better-sqlite3` 是原生模块。当前 npm 包在安装时可能需要 Python、C/C++ 编译器和与 Node 版本匹配的开发头文件；预编译可用性取决于平台和安装方式。受限网络如本机已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀再执行 `npm ci`，不要关闭 TLS 验证。驱动是同步的，长 SQL 查询可能阻塞 Node 事件循环，需要在目标环境评估负载。
 
-安装时可能仍看到 `prebuild-install`（来自 `sqlite3`）和 `glob@10`（来自测试覆盖率依赖 `test-exclude`）的弃用警告。它们是上游间接依赖，不能通过单独删除直接依赖安全消除；应关注上游更新和 `npm audit`，不要盲目用跨大版本 overrides 消音。
+为消除测试覆盖率链上的旧版 glob，`overrides` 只将 `test-exclude` 的 glob 强制替换为 13.x（跨主版本，超出 test-exclude 7 声明范围）；升级上游后应复核并移除 override。已运行 Jest 与覆盖率测试，但不能保证所有 glob 使用场景兼容。SQLite 驱动切换保持原先外键检查关闭的行为，部署前请备份数据库并针对自定义模块和数据做回归。
 
 
 ### 启动开发服务器

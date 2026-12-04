@@ -117,15 +117,10 @@ export class DatabaseService {
   private async executeRawSql(db: Knex, sql: string) {
     const connection = await db.client.acquireConnection();
     try {
-      await new Promise<void>((resolve, reject) => {
-        // 对于 sqlite3 driver，connection 有 exec 方法可以执行包含多个用分号隔开的 SQL 语句
-        connection.exec(sql, (err: any) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+      // better-sqlite3 的 exec 为同步接口，使用同一连接执行完整脚本。
+      connection.exec(sql);
     } finally {
-      db.client.releaseConnection(connection);
+      await db.client.releaseConnection(connection);
     }
   }
 
