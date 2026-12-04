@@ -14,7 +14,7 @@ describe('better-sqlite3 数据库兼容性', () => {
   it('执行多语句脚本并在错误后释放连接', async () => {
     await (service as any).executeRawSql(db, 'CREATE TABLE sample (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO sample VALUES (1, \'甲\');');
     expect(await db('sample').first()).toEqual({ id: 1, name: '甲' });
-    await expect((service as any).executeRawSql(db, 'INVALID SQL;')).rejects.toThrow();
+    await expect((service as any).executeRawSql(db, 'INVALID SQL;')).rejects.toMatchObject({ message: expect.stringContaining('syntax error') });
     expect(await db('sample').count({ count: '*' }).first()).toEqual({ count: 1 });
   });
 

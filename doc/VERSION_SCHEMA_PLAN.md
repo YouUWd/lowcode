@@ -791,3 +791,8 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 ### r40：Windows 安装报错说明
 
 用户报告 Windows Node 24 / npm 安装时 `node-gyp` 无法找到 Visual Studio，且 `node_modules` 清理遇到 EPERM。r39 未在 Windows 实机验证安装，之前对 Windows 环境的编译工具提示不够具体。当前 lockfile 安装路径可触发 better-sqlite3 的隐式构建检查，包内带预编译文件也不保证绕开工具检查；在 Linux 隔离环境 npm 11 重现该隐式构建及缺头文件失败。README 新增 Build Tools 的 C++ 工作负载、安装验证和仅限 node_modules 的占用处理说明。没有 Windows 实机，未声称此环境已验证。
+
+### r41：优先 Windows 预编译安装，不要求安装 VS
+
+- 根据用户要求，将 `better-sqlite3` 固定为 12.11.1，不回退业务功能和数据库；该版本先下载预编译模块，下载失败才回退编译。上游 release 列表中有 Windows x64 / Node 24 ABI 137 对应的预编译资产。能否直接安装还取决于用户访问 GitHub Releases 的网络；本沙箱不能下载 release-assets，无法在 Windows 实机验证，不承诺必然成功。重新出现 `prebuild-install@7` 弃用警告，属于该方案权衡。
+- Linux 隔离 `npm ci` 因预编译下载受限，使用本地 Node 头文件走编译后通过；后端构建、Jest 8/8、覆盖率、空库初始化与真实 API 创建提交/查询/审计验证通过；现有库 API 及 JSDOM 真实组件只读通过。探针按 ID 和 business_no 清理，订单/明细/关联/审计与审批相关表和测试前快照逐行一致。生产依赖 audit 0，全依赖 27（1 low、20 moderate、5 high、1 critical）；安全问题并未全部解决。

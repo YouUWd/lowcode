@@ -95,7 +95,7 @@ GET /api/query/order
 - **NestJS 11.0.1** - 渐进式 Node.js 框架
 - **TypeScript 5.7.3** - 类型安全的 JavaScript 超集
 - **Knex.js 3.2.9** - SQL 查询构建器
-- **better-sqlite3 13.x** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
+- **better-sqlite3 12.11.1** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
 
 ### 开发工具
 - **ESLint** - 代码质量检查
@@ -109,7 +109,7 @@ GET /api/query/order
 
 ### 环境要求
 
-- Node.js 22 或更高版本；推荐 Node.js 22 / 24 LTS。`better-sqlite3@13` 要求 Node.js >=22。
+- Node.js 22–26；推荐 Node.js 22 或 24 LTS。`better-sqlite3@12.11.1` 支持这些主版本，暂不自动升级到 13。
 - npm >= 9.0.0
 
 ### 安装依赖
@@ -118,22 +118,21 @@ GET /api/query/order
 npm ci
 ```
 
-`better-sqlite3` 是原生模块。当前 npm 包在安装时可能需要 Python、C/C++ 编译器和与 Node 版本匹配的开发头文件；预编译可用性取决于平台和安装方式。受限网络如本机已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀再执行 `npm ci`，不要关闭 TLS 验证。驱动是同步的，长 SQL 查询可能阻塞 Node 事件循环，需要在目标环境评估负载。
+`better-sqlite3@12.11.1` 会先尝试下载匹配的预编译模块；仅下载失败或当前平台没有匹配文件时才回退到本地编译。上游为 Windows x64 / Node.js 24（ABI 137）提供预编译包，正常下载成功不需要安装 Visual Studio。下载来自 GitHub Releases，需要目标机器可以正常访问相应下载地址。若下载失败，不要忽略前面的下载错误；请提供完整安装日志以便排查，不必立即安装 VS。
 
-#### Windows 安装失败：找不到 Visual Studio
+预编译模块取决于操作系统、架构、Node 主版本和网络，不保证所有环境均可直接安装。Linux 受限网络中如果需要本地编译且已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀；不要关闭 TLS 验证。驱动是同步的，长 SQL 查询可能阻塞 Node 事件循环，需要在目标环境评估负载。该版本的间接依赖 `prebuild-install@7` 会提示弃用，这是为支持预编译安装所接受的警告。
 
-如果出现 `node-gyp ERR! find VS`，且最后提示 `Could not find any Visual Studio installation to use`，请安装 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，在安装器中勾选 **使用 C++ 的桌面开发**，并确认包含 MSVC x64/x86 编译工具和 Windows SDK。也可使用包含该工作负载的完整 Visual Studio。安装完成后重新打开 PowerShell，再在 `lumina-server` 下运行：
+#### Windows 安装与清理
+
+更新代码后，在 `lumina-server` 目录执行 `npm ci`。如果 `node_modules` 清理出现 `EPERM`，先关闭后端、终端中的监视进程及可能占用文件的编辑器，再重试。仍失败时确认当前目录是 `lumina-server`，只移除该目录下的 `node_modules` 后重试；**不要删除 `data` 或数据库文件**。
+
+安装后可执行：
 
 ```powershell
-npm ci
 node -e "const db = new (require('better-sqlite3'))(':memory:'); console.log(db.prepare('select 1 as ok').get()); db.close()"
 npm run build
 npm test -- --runInBand
 ```
-
-`better-sqlite3@13.2.0` 包内含 Windows x64 预编译文件，但当前 lockfile 安装路径仍可能触发 npm 的隐式 `node-gyp rebuild`，并在使用预编译文件前检查编译工具；不能据此保证无需 Build Tools。`Python` 和 Node 头文件下载成功也不代表 C++ 编译工具已就绪。
-
-如果同时有 `EPERM` 清理警告，先关闭后端、终端中的监视进程及可能占用 `node_modules` 的编辑器/杀毒扫描，再重试 `npm ci`。仍失败时确认当前目录是 `lumina-server`，只移除该目录下的 `node_modules` 后重试；**不要删除 `data` 或数据库文件**。必要时查看目录权限；不要为了绕过问题全局关闭安全软件。
 
 为消除测试覆盖率链上的旧版 glob，`overrides` 只将 `test-exclude` 的 glob 强制替换为 13.x（跨主版本，超出 test-exclude 7 声明范围）；升级上游后应复核并移除 override。已运行 Jest 与覆盖率测试，但不能保证所有 glob 使用场景兼容。SQLite 驱动切换保持原先外键检查关闭的行为，部署前请备份数据库并针对自定义模块和数据做回归。
 
