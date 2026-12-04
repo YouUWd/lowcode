@@ -109,14 +109,19 @@ GET /api/query/order
 
 ### 环境要求
 
-- Node.js >= 18.0.0
+- Node.js 20.17+（20.x），或 Node.js 22 / 24 LTS；推荐 Node.js 22 LTS。`sqlite3@6` 至少需要 20.17，测试工具不支持 Node.js 21 / 23。
 - npm >= 9.0.0
 
 ### 安装依赖
 
 ```bash
-npm install
+npm ci
 ```
+
+`sqlite3` 是原生模块，安装需要匹配平台的预编译文件；预编译不可用时需要 Python、C/C++ 编译工具以及与 Node 版本匹配的开发头文件。受限网络中如本机已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀后重新执行 `npm ci`；不要为了绕过下载问题关闭 TLS 验证。
+
+安装时可能仍看到 `prebuild-install`（来自 `sqlite3`）和 `glob@10`（来自测试覆盖率依赖 `test-exclude`）的弃用警告。它们是上游间接依赖，不能通过单独删除直接依赖安全消除；应关注上游更新和 `npm audit`，不要盲目用跨大版本 overrides 消音。
+
 
 ### 启动开发服务器
 
