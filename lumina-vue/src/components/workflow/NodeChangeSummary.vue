@@ -8,14 +8,14 @@
     </div>
     <div v-else-if="!flows.length" class="py-8 text-center text-xs text-outline">暂无节点变动</div>
     <p v-if="!loading && flows.length && references.size" class="text-[10px] text-outline">关联名称按当前资料显示，非历史名称快照。</p>
-    <div v-for="(flow, fi) in flows" :key="flow.key" class="space-y-3">
+    <div v-for="flow in flows" :key="flow.key" class="space-y-3">
       <div class="flex items-center gap-2 flex-wrap">
         <GitBranch class="w-3.5 h-3.5 text-primary" />
-        <span class="text-xs font-bold text-on-surface font-mono">{{ flow.key === 'DRAFT' ? '草稿（未发起）' : flow.key }}</span>
+        <span class="text-xs font-bold text-on-surface font-mono">{{ flow.isDraft ? '单据保存记录' : flow.key === 'UNMATCHED' ? '未关联的审批记录' : flow.key }}</span>
         <span v-if="flow.docChip" class="px-1.5 py-0.5 rounded bg-surface-container-low border border-outline-variant/30 text-[10px] font-semibold font-mono text-on-surface-variant">
           {{ flow.docChip }}
         </span>
-        <span v-if="flows.length > 1" class="text-[10px] text-outline">流程 {{ fi + 1 }}</span>
+        <span v-if="!flow.isDraft && flow.key !== 'UNMATCHED' && approvalFlowCount > 1" class="text-[10px] text-outline">流程 {{ flow.flowNumber }}</span>
       </div>
       <!-- 每个审批节点一张卡片：本节点相对上一节点修改的字段 -->
       <div v-for="node in flow.nodes" :key="node.nodeName" class="rounded-xl border border-outline-variant/30 bg-surface-container-low/40 overflow-hidden">
@@ -52,14 +52,15 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { RotateCw, User, GitBranch, Send, CircleDot } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { workflowApi } from '../../api/workflow';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
-import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import { changeTypeText, changeTypeClass } from '../../utils/changeLog';
+import { summarizeApprovalChanges } from '../../utils/approvalSummary';
 import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
 import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, physicalNameOf } from '../../utils/fieldLabel';
 import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
@@ -75,6 +76,7 @@ const { formatStatus, badgeClass } = useDocStatus(() => props.moduleId);
 
 const loading = ref(false);
 const flows = ref([]);
+const approvalFlowCount = computed(() => flows.value.filter(f => !f.isDraft && f.key !== 'UNMATCHED').length);
 const rootTable = ref('');
 const labels = ref({ fields: new Map(), tables: new Map() }); // 字段标识 / 表显示名 (元数据配置)
 const references = ref(new Map());
@@ -108,102 +110,13 @@ const load = async () => {
     relations.value = relIndex;
     references.value = refIndex;
 
-    // ref_id → 实例 映射
-    const bizSet = new Set(logs.map(l => l.businessNo));
-    const logIdMap = new Map(logs.map(l => [String(l.id), l.businessNo]));
-    const firstBiz = logs[0]?.businessNo || null;
-    const resolveInstance = (refId) => {
-      if (refId && bizSet.has(refId)) return refId;
-      if (refId && /^\d+$/.test(String(refId)) && logIdMap.has(String(refId))) return logIdMap.get(String(refId));
-      return firstBiz || 'DRAFT'; // SAVE-/DEL- 等归入首个流程的基线
-    };
-    const resolveNode = (e) => {
-      if (e.source === 'save' || e.source === 'submit') return '发起提交';
-      const m = /^(.*)-(编辑|通过|驳回)$/.exec(e.label || '');
-      return m ? m[1] : (e.label || '审批');
-    };
-
-    // 回放字段级日志，维护运行值 (脱敏后)，按 实例→节点 聚合净变更 (首 before / 末 after)
-    const running = new Map();
-    const flowMap = new Map();
-    const ensureNode = (flowKey, nodeName) => {
-      if (!flowMap.has(flowKey)) flowMap.set(flowKey, { key: flowKey, nodes: new Map() });
-      const f = flowMap.get(flowKey);
-      if (!f.nodes.has(nodeName)) f.nodes.set(nodeName, { nodeName, changes: new Map(), statusResult: null, operator: null, opTime: null });
-      return f.nodes.get(nodeName);
-    };
-    for (const e of list) {
-      const flowKey = resolveInstance(e.refId);
-      const nodeName = resolveNode(e);
-      const node = ensureNode(flowKey, nodeName);
-      node.operator = e.operator || node.operator;
-      node.opTime = e.opTime || node.opTime;
-      if (e.fieldName === 'status') { node.statusResult = e.newValue; continue; }
-      const isMain = e.tableName === rootTable.value;
-      const deleted = e.fieldName === 'deleted';
-      const rel = relationOf(relIndex, e);
-      // 关联链接以「目标 id」为身份：中间表每次保存全删再插，物理行号不稳定，按行号会把同一个标签拆成两条。
-      // 脱敏条目目标 id 不可见 (***)，无法按目标归并，退回按物理行分列。
-      const key = rel
-        ? (e.masked ? `${e.tableName}:${e.recordId}:${e.fieldName}` : `${e.tableName}:link:${e.newValue}`)
-        : (isMain ? `main:${e.fieldName}` : `${e.tableName}:${e.recordId}:${e.fieldName}`);
-      const after = deleted ? null : e.newValue;
-      let before;
-      if (deleted && rel) {
-        // 移除链接：原值=该目标 id (运行值优先，其次日志记录的被移除 id)
-        before = running.has(key) ? running.get(key) : e.newValue;
-        running.delete(key);
-      } else if (deleted) {
-        // 删除行：由运行值重建被删行字段快照作原值 (与操作流水 annotateChangeTypes 一致)，并清除该行运行值
-        const prefix = isMain ? 'main:' : `${e.tableName}:${e.recordId}:`;
-        const snap = {};
-        for (const [k, v] of running) if (k.startsWith(prefix) && v !== null && v !== undefined) snap[k.slice(prefix.length)] = v;
-        before = Object.keys(snap).length ? snap : null;
-        for (const k of [...running.keys()]) if (k.startsWith(prefix)) running.delete(k);
-      } else {
-        before = running.has(key) ? running.get(key) : null;
-        running.set(key, after);
-      }
-      const ck = rel ? key : `${e.tableName}:${e.recordId}:${e.fieldName}`;
-      const fObj = flowMap.get(flowKey);
-      if (fObj && (e.docNo || e.rootId != null) && !fObj.sampleDoc) {
-        fObj.sampleDoc = e;
-      } else if (fObj && e.docNo) {
-        fObj.sampleDoc = e;
-      }
-      if (!node.changes.has(ck)) {
-        node.changes.set(ck, {
-          rootTable: e.rootTable || rootTable.value, rootId: e.rootId ?? props.recordId,
-          tableName: e.tableName, recordId: e.recordId, fieldName: e.fieldName,
-          recordLabel: e.recordLabel ?? null, docNo: e.docNo ?? null, versionNo: e.versionNo ?? null,
-          before, after, deleted, masked: !!e.masked,
-        });
-      } else {
-        const c = node.changes.get(ck);
-        c.after = after; c.deleted = deleted; c.masked = c.masked || !!e.masked;
-        if (e.recordLabel) c.recordLabel = e.recordLabel;
-        if (e.docNo) c.docNo = e.docNo;
-        if (e.versionNo != null) c.versionNo = e.versionNo;
-      }
-    }
-    // 整理：丢弃净未变更 (before===after 且非脱敏)，Map → 数组保持顺序
-    const out = [];
-    for (const f of flowMap.values()) {
-      const nodes = [];
-      for (const n of f.nodes.values()) {
-        const changes = [...n.changes.values()]
-          .filter(c => {
-            // 关联链接：本节点内加了又移除 (原值本不存在) → 净无变化，不展示
-            if (relationOf(relIndex, c) && c.deleted && (c.before === null || c.before === undefined)) return false;
-            return c.masked || c.deleted || String(c.before ?? '') !== String(c.after ?? '');
-          })
-          .map(c => ({ ...c, changeType: classifyChange(c.before, c.deleted) }));
-        nodes.push({ nodeName: n.nodeName, statusResult: n.statusResult, operator: n.operator, opTime: n.opTime, changes });
-      }
-      const docChip = f.sampleDoc ? docContextChip(labels.value, { ...f.sampleDoc, versionNo: null }, rootTable.value) : '';
-      out.push({ key: f.key, docChip, nodes });
-    }
-    flows.value = out;
+    const out = summarizeApprovalChanges({ entries: list, logs, rootTable: rootTable.value, recordId: props.recordId, relationIndex: relIndex });
+    let flowNumber = 0;
+    flows.value = out.map(f => ({
+      ...f,
+      flowNumber: !f.isDraft && f.key !== 'UNMATCHED' ? ++flowNumber : null,
+      docChip: f.sampleDoc ? docContextChip(labels.value, { ...f.sampleDoc, versionNo: null }, rootTable.value) : '',
+    }));
   } catch (e) {
     if (generation !== loadGeneration) return;
     console.warn('[NodeChangeSummary] 加载失败:', e);
