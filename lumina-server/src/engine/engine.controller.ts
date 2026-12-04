@@ -110,6 +110,12 @@ export class EngineController {
     }
   }
 
+  /** 模块中 N:1/1:1 关联候选项（按列读取权限脱敏） */
+  @Get('module/:moduleId/reference/:table/options')
+  async getReferenceOptions(@Param('moduleId') moduleId: string, @Param('table') table: string, @Headers('X-Role') role?: string) {
+    return { code: 200, message: 'success', data: await this.engineService.getReferenceOptions(moduleId, table, role || 'viewer') };
+  }
+
   /**
    * 4. 级联物理删除
    * DELETE /api/module/:moduleId/:id

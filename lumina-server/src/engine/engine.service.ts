@@ -492,6 +492,8 @@ export class EngineService {
         }
       }
 
+      await this.validateReferenceValues(meta, mainFieldsToSave, trx);
+
       // 版本化：order_no 在「当前生效版本」中唯一 (引擎写入路径校验，单连接串行无竞态)
       if (versioned && mainFieldsToSave.order_no !== undefined) {
         const t = meta.mainTable.tableName;
@@ -690,6 +692,42 @@ export class EngineService {
   /**
    * 事务级联物理删除主记录及其从表/关联记录
    */
+  /** 校验显式提交的参考键；空值代表解除关联。调用方可传入业务事务。 */
+  async validateReferenceValues(meta: any, main: any, db: Knex | Knex.Transaction = this.knex) {
+    for (const join of meta.joinTables || []) {
+      const value = main?.[join.sourceField];
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value !== 'string' && typeof value !== 'number') throw new BadRequestException(`关联字段 ${join.sourceField} 无效`);
+      const exists = await db(join.tableName).where(join.targetField, value).first(join.targetField);
+      if (!exists) throw new BadRequestException(`关联字段 ${join.sourceField} 的所选记录不存在`);
+    }
+  }
+
+  async validateModuleReferences(moduleId: string, payload: any) {
+    const meta = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable) throw new NotFoundException(`模块不存在: ${moduleId}`);
+    await this.validateReferenceValues(meta, payload?.[meta.mainTable.tableName] || payload || {});
+  }
+
+  /** 仅返回模块配置的主表参考关系；每列受 READ 约束。 */
+  async getReferenceOptions(moduleId: string, table: string, roleCode: string) {
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable) throw new NotFoundException(`模块不存在: ${moduleId}`);
+    const join = meta.joinTables.find((j: any) => j.tableName === table);
+    if (!join) throw new NotFoundException('模块未配置该参考关系');
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    if (!this.permissionsService.hasReadPermission(roleCode, meta.mainTable.tableName, join.sourceField, permMap) ||
+        !this.permissionsService.hasReadPermission(roleCode, table, join.targetField, permMap) ||
+        !this.permissionsService.hasReadPermission(roleCode, table, join.displayField, permMap)) return [];
+    const rows = await this.knex(table).select(join.fields.map((f: any) => f.columnName)).orderBy(join.targetField);
+    return rows.map((row: any) => {
+      const result: Record<string, any> = {};
+      for (const field of join.fields) result[field.columnName] =
+        this.permissionsService.hasReadPermission(roleCode, table, field.columnName, permMap) ? row[field.columnName] : '***';
+      return result;
+    });
+  }
+
   /**
    * 变更内容对比 (供审批人查看「修改前 → 修改后」)。
    * baseline = 提交审批时的业务快照；payload = 提案值。

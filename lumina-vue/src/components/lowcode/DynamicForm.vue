@@ -61,9 +61,24 @@
               <span v-if="!isFieldWritable(metaData.mainTable.tableName, field.columnName)" class="text-[10px] text-outline bg-surface-container-high px-1.5 py-0.5 rounded">只读</span>
             </div>
             
+            <!-- 由元数据指定的 N:1/1:1 参考字段：显示名称，值为实际关联键 -->
+            <template v-if="referenceFor(field.columnName)">
+              <select
+                :value="formData[metaData.mainTable.tableName][field.columnName] ?? ''"
+                :disabled="!isFieldWritable(metaData.mainTable.tableName, field.columnName) || referenceLoading[referenceFor(field.columnName).tableName] || referenceErrors[referenceFor(field.columnName).tableName] || formData[metaData.mainTable.tableName][field.columnName] === '***'"
+                @change="selectReference(referenceFor(field.columnName), $event.target.value)"
+                class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary disabled:opacity-50"
+              >
+                <option value="">请选择{{ referenceFor(field.columnName).tableNameLabel || field.label }}</option>
+                <option v-if="referenceMissing(referenceFor(field.columnName))" :value="formData[metaData.mainTable.tableName][field.columnName]" disabled>当前关联不可用</option>
+                <option v-for="option in referenceOptions[referenceFor(field.columnName).tableName] || []" :key="option[referenceFor(field.columnName).targetField]" :value="option[referenceFor(field.columnName).targetField]">{{ option[referenceFor(field.columnName).displayField] }}</option>
+              </select>
+              <p v-if="referenceErrors[referenceFor(field.columnName).tableName]" class="text-xs text-error">关联选项加载失败，请重试</p>
+              <button v-if="referenceErrors[referenceFor(field.columnName).tableName]" type="button" class="text-xs text-primary" @click="loadReferenceOptions(referenceFor(field.columnName))">重新加载</button>
+            </template>
             <!-- String Input -->
             <input 
-              v-if="field.dataType === 'STRING' && !isLongTextField(field.columnName)"
+              v-else-if="field.dataType === 'STRING' && !isLongTextField(field.columnName)"
               v-model="formData[metaData.mainTable?.tableName][field.columnName]"
               type="text"
               class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-shadow disabled:opacity-50 disabled:bg-surface-container-high"
@@ -119,7 +134,7 @@
                 <span>{{ t.tableNameLabel || t.tableName }} - {{ field.label }}</span>
               </label>
               <div class="px-3.5 py-2 bg-surface-container-high/60 border border-outline-variant/30 rounded-xl text-sm text-outline select-none font-mono">
-                {{ formData[t.tableName]?.[field.columnName] || '关联生成，提交后更新' }}
+                {{ referenceValue(t, field) }}
               </div>
             </div>
           </div>
@@ -303,6 +318,10 @@ const rolePermissions = ref([]); // Table fields bitmasks configured for this ro
 const formData = ref({});
 const relationOptions = reactive({}); // Available options for N:M relations
 const loadingRelationOptions = reactive({});
+const referenceOptions = reactive({});
+const referenceLoading = reactive({});
+const referenceErrors = reactive({});
+let referenceRequestGeneration = 0;
 
 // 主表是否版本化 (含 logical_id + version)
 const isVersioned = computed(() => {
@@ -486,6 +505,7 @@ const loadMetadataAndPermissions = async () => {
     if (isEditMode.value) {
       await loadRecordDetails();
     }
+    await reloadReferenceOptions();
   } catch (err) {
     console.error('加载表单初始化数据失败:', err);
   } finally {
@@ -544,6 +564,54 @@ const loadRecordDetails = async () => {
     }
   } catch (err) {
     console.error('加载记录详情失败:', err);
+  }
+};
+
+// 主表参考字段由关系元数据指定，不依据字段名猜测。
+const referenceFor = (column) => (metaData.value.joinTables || []).find(j => j.sourceField === column);
+const referenceMissing = (join) => {
+  const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
+  return value != null && value !== '' && !(referenceOptions[join.tableName] || []).some(o => String(o[join.targetField]) === String(value));
+};
+const referenceValue = (join, field) => {
+  const value = formData.value[join.tableName]?.[field.columnName];
+  return value === null || value === undefined || value === '' ? '—' : value;
+};
+const selectReference = (join, value) => {
+  const row = (referenceOptions[join.tableName] || []).find(o => String(o[join.targetField]) === String(value));
+  // 保存关联键而不是标签；清除关联使用 null。
+  formData.value[metaData.value.mainTable.tableName][join.sourceField] = row ? row[join.targetField] : null;
+  formData.value[join.tableName] = row ? { ...row } : {};
+};
+const loadReferenceOptions = async (join, generation = referenceRequestGeneration) => {
+  const role = effectiveRole.value;
+  referenceLoading[join.tableName] = true;
+  referenceErrors[join.tableName] = false;
+  try {
+    const result = await dataEngineApi.getReferenceOptions(props.moduleId, join.tableName, role);
+    if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
+    referenceOptions[join.tableName] = Array.isArray(result) ? result : [];
+  } catch (e) {
+    if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
+    referenceOptions[join.tableName] = [];
+    referenceErrors[join.tableName] = true;
+  } finally {
+    if (generation === referenceRequestGeneration && role === effectiveRole.value) referenceLoading[join.tableName] = false;
+  }
+};
+const reloadReferenceOptions = async () => {
+  const generation = ++referenceRequestGeneration;
+  for (const join of metaData.value.joinTables || []) {
+    referenceOptions[join.tableName] = [];
+    // 角色变化时不保留旧权限下的参考资料。
+    formData.value[join.tableName] = {};
+  }
+  await Promise.all((metaData.value.joinTables || []).map(j => loadReferenceOptions(j, generation)));
+  if (generation !== referenceRequestGeneration) return;
+  for (const join of metaData.value.joinTables || []) {
+    const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
+    const row = (referenceOptions[join.tableName] || []).find(o => String(o[join.targetField]) === String(value));
+    if (row) formData.value[join.tableName] = { ...row };
   }
 };
 
@@ -848,6 +916,7 @@ watch(() => props.recordId, () => {
 // 不能走完整 loadMetadataAndPermissions：它会清空 formData 使 effectiveRole 翻转，触发本 watcher 死循环。
 watch(effectiveRole, () => {
   reloadPermissions();
+  reloadReferenceOptions();
 });
 
 onMounted(() => {

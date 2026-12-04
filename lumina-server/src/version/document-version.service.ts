@@ -142,6 +142,7 @@ export class DocumentVersionService {
     const t = meta.mainTable.tableName;
     const main = payload?.[t] || payload || {};
     const fields = this.mainBusinessFields(meta, main);
+    await this.engineService.validateReferenceValues(meta, fields, db);
     if (Object.keys(fields).length > 0) {
       await db(t).where('id', physicalId).update({ ...fields, updated_at: db.fn.now() });
     }

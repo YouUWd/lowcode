@@ -166,6 +166,9 @@ export class ModulesService {
             queryType: 'JOIN',
             joinType: 'LEFT',
             joinOn: `${mainTableMeta.table_name}.${relInfo.left} = ${otherTable.table_name}.${relInfo.right}`,
+            sourceField: relInfo.left,
+            targetField: relInfo.right,
+            displayField: pickDisplayField(fields),
             foreignKey: null,
             fields: fields
           });

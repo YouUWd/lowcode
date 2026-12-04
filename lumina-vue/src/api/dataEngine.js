@@ -44,6 +44,10 @@ export const dataEngineApi = {
     return client.delete(`/module/${moduleId}/${id}`);
   },
 
+  getReferenceOptions(moduleId, tableName, roleCode) {
+    return client.get(`/module/${moduleId}/reference/${tableName}/options`, { headers: { 'X-Role': roleCode } });
+  },
+
   /**
    * 5. 查询 N:M 关系右表候选项全集 (动态表单多选绑定)
    * GET /api/module/:moduleId/relation/:rightTable/options

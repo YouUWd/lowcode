@@ -68,6 +68,9 @@ export class WorkflowService {
   async startProcess(data: WorkflowStartPayload) {
     console.log(`[Workflow] 发起流程: ${data.moduleId}`);
 
+    // 在创建流程之前校验显式提交的参考键，避免无效关联生成孤立流程。
+    await this.engineService.validateModuleReferences(data.moduleId, data.payload || {});
+
     // 捕获修改前基线 (提交时业务快照)。须在配置事务开启前执行：
     // 引擎读配置库元数据/权限走独立连接，事务内调用会耗尽 SQLite 单连接池导致死锁。
     let baseline: any = null;
