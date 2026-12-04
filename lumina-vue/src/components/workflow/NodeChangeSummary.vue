@@ -7,6 +7,7 @@
       <span class="text-xs">汇总节点变动...</span>
     </div>
     <div v-else-if="!flows.length" class="py-8 text-center text-xs text-outline">暂无节点变动</div>
+    <p v-if="!loading && flows.length && references.size" class="text-[10px] text-outline">关联名称按当前资料显示，非历史名称快照。</p>
     <div v-for="(flow, fi) in flows" :key="flow.key" class="space-y-3">
       <div class="flex items-center gap-2 flex-wrap">
         <GitBranch class="w-3.5 h-3.5 text-primary" />
@@ -37,7 +38,7 @@
                 <span class="text-[9px] text-outline font-mono" :title="rowChipTitle(c)">[{{ rowChip(c) }}]</span>
               </div>
               <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" :name-of="snapshotName(c)" />
+                <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.deleted" :single="!!relOf(c)" :name-of="snapshotName(c)" :value-of="snapshotValue(c)" />
               </div>
             </div>
           </div>
@@ -61,6 +62,7 @@ import { useDocStatus } from '../../composables/useDocStatus';
 import { classifyChange, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } from '../../utils/relationLog';
 import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, physicalNameOf } from '../../utils/fieldLabel';
+import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -75,10 +77,15 @@ const loading = ref(false);
 const flows = ref([]);
 const rootTable = ref('');
 const labels = ref({ fields: new Map(), tables: new Map() }); // 字段标识 / 表显示名 (元数据配置)
+const references = ref(new Map());
+let loadGeneration = 0;
 const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
 
 const load = async () => {
-  if (!props.moduleId || props.recordId === null || props.recordId === undefined) { flows.value = []; return; }
+  const generation = ++loadGeneration;
+  references.value = new Map();
+  flows.value = [];
+  if (!props.moduleId || props.recordId === null || props.recordId === undefined) { flows.value = []; loading.value = false; return; }
   loading.value = true;
   try {
     const [rows, nodeLog, meta] = await Promise.all([
@@ -86,6 +93,7 @@ const load = async () => {
       workflowApi.getRecordLog(props.moduleId, props.recordId),
       dataEngineApi.getModuleMeta(props.moduleId),
     ]);
+    if (generation !== loadGeneration) return;
     const list = Array.isArray(rows) ? rows : [];
     const logs = Array.isArray(nodeLog) ? nodeLog : [];
     rootTable.value = meta?.mainTable?.tableName || list[0]?.rootTable || '';
@@ -94,7 +102,11 @@ const load = async () => {
     // 关联 (N:M)：按「标签 + 目标名称」展示，并按目标 id (而非中间表物理行号) 归并净变更
     const relIndex = buildRelationIndex(meta);
     await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    const refIndex = buildReferenceIndex(meta);
+    await loadReferenceNames(refIndex, (table) => dataEngineApi.getReferenceOptions(props.moduleId, table, props.role));
+    if (generation !== loadGeneration) return;
     relations.value = relIndex;
+    references.value = refIndex;
 
     // ref_id → 实例 映射
     const bizSet = new Set(logs.map(l => l.businessNo));
@@ -193,10 +205,11 @@ const load = async () => {
     }
     flows.value = out;
   } catch (e) {
+    if (generation !== loadGeneration) return;
     console.warn('[NodeChangeSummary] 加载失败:', e);
     flows.value = [];
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 };
 
@@ -210,14 +223,22 @@ const fieldTitle = (c) => physicalNameOf(c);
 const rowChip = (c) => relOf(c) ? docContextChip(labels.value, c, rootTable.value) : recordContextChip(labels.value, c, rootTable.value);
 const rowChipTitle = (c) => relOf(c) ? `${rootTable.value}#${c.rootId}` : `${c.tableName}#${c.recordId}`;
 const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
+const snapshotValue = (c) => (key, value) => {
+  const ref = referenceOf(references.value, { tableName: c.tableName, fieldName: key });
+  return ref ? referenceValueText(ref, value) : value;
+};
 // 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)
 const beforeVal = (c) => {
   const rel = relOf(c);
-  return rel ? (c.deleted ? relationValueText(rel, c.before, c.masked) : null) : c.before;
+  if (rel) return c.deleted ? relationValueText(rel, c.before, c.masked) : null;
+  const ref = referenceOf(references.value, c);
+  return ref ? referenceValueText(ref, c.before, c.masked) : c.before;
 };
 const afterVal = (c) => {
   const rel = relOf(c);
-  return rel ? relationValueText(rel, c.after ?? c.before, c.masked) : c.after;
+  if (rel) return relationValueText(rel, c.after ?? c.before, c.masked);
+  const ref = referenceOf(references.value, c);
+  return ref ? referenceValueText(ref, c.after, c.masked) : c.after;
 };
 const fmtTime = (t) => {
   if (!t) return '';

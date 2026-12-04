@@ -11,6 +11,7 @@
     </div>
     <div v-else-if="!operatorGroups.length" class="py-8 text-center text-xs text-outline">暂无操作流水</div>
     <div v-else class="space-y-4">
+      <p v-if="references.size" class="text-[10px] text-outline">关联名称按当前资料显示，非历史名称快照。</p>
       <!-- 操作人分区 -->
       <div v-for="g in operatorGroups" :key="g.key" class="rounded-xl border border-outline-variant/25 overflow-hidden">
         <div class="flex items-center gap-2 px-3 py-2 bg-surface-container-low border-b border-outline-variant/20">
@@ -39,7 +40,7 @@
                   <span class="text-[9px] text-outline font-mono" :title="rowChipTitle(c)">[{{ rowChip(c) }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" />
+                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" :value-of="snapshotValue(c)" />
                 </div>
               </div>
             </div>
@@ -60,6 +61,7 @@ import { useDocStatus } from '../../composables/useDocStatus';
 import { annotateChangeTypes, changeTypeText, changeTypeClass } from '../../utils/changeLog';
 import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, relationValueText } from '../../utils/relationLog';
 import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, batchDocSummary, physicalNameOf } from '../../utils/fieldLabel';
+import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
 import BeforeAfter from './BeforeAfter.vue';
 
 const props = defineProps({
@@ -73,17 +75,23 @@ const { formatStatus } = useDocStatus(() => props.moduleId);
 const loading = ref(false);
 const operatorGroups = ref([]);
 const rootTable = ref('');
+const references = ref(new Map());
+let loadGeneration = 0;
 const relations = ref(new Map()); // 中间表 → 关联展示上下文 (标签名 / 目标名称)
 const labels = ref({ fields: new Map(), tables: new Map() }); // 字段标识 / 表显示名 (元数据配置)
 
 const load = async () => {
-  if (!props.moduleId || props.recordId === null || props.recordId === undefined) { operatorGroups.value = []; return; }
+  const generation = ++loadGeneration;
+  references.value = new Map();
+  operatorGroups.value = [];
+  if (!props.moduleId || props.recordId === null || props.recordId === undefined) { operatorGroups.value = []; loading.value = false; return; }
   loading.value = true;
   try {
     const [rows, meta] = await Promise.all([
       auditApi.getLog(props.moduleId, props.recordId, props.role),
       dataEngineApi.getModuleMeta(props.moduleId).catch(() => null),
     ]);
+    if (generation !== loadGeneration) return;
     const list = Array.isArray(rows) ? rows : [];
     rootTable.value = list[0]?.rootTable || meta?.mainTable?.tableName || '';
     // 字段名 → 元数据配置的字段标识 (remark → 备注)，表名 → 显示名 (order_items → 订单明细)
@@ -91,7 +99,11 @@ const load = async () => {
     // 关联 (N:M)：把「tag_id / order_tags#25 / 2」翻译成「标签 / 加急」，隐藏中间表物理行号
     const relIndex = buildRelationIndex(meta);
     await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    const refIndex = buildReferenceIndex(meta);
+    await loadReferenceNames(refIndex, (table) => dataEngineApi.getReferenceOptions(props.moduleId, table, props.role));
+    if (generation !== loadGeneration) return;
     relations.value = relIndex;
+    references.value = refIndex;
     // 回放历史值，为每条变更标注类型 (新增/删除/修改) 与原值
     const annotated = annotateChangeTypes(list, rootTable.value);
     // 一级：以操作人分区 (operatorId 优先，其次操作人名，系统兜底)
@@ -117,10 +129,11 @@ const load = async () => {
     groups.forEach(g => { delete g.batchMap; });
     operatorGroups.value = groups;
   } catch (e) {
+    if (generation !== loadGeneration) return;
     console.warn('[AuditLog] 加载失败:', e);
     operatorGroups.value = [];
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 };
 
@@ -139,17 +152,25 @@ const rowChipTitle = (c) => relOf(c) ? `${rootTable.value}#${c.rootId}` : `${c.t
 const batchDoc = (b) => batchDocSummary(labels.value, b, rootTable.value);
 // 被删行原值快照的列名 → 字段标识
 const snapshotName = (c) => (k) => fieldLabelOf(labels.value, { tableName: c.tableName, fieldName: k });
+const snapshotValue = (c) => (key, value) => {
+  const ref = referenceOf(references.value, { tableName: c.tableName, fieldName: key });
+  return ref ? referenceValueText(ref, value) : value;
+};
 
 // status 视为普通字段：值用规范化文案 (在途显示节点名) 提升可读性，null 仍显示 null
 // 关联链接：单值 chip 展示目标名称 (移除时展示被移除的目标)，不再显示 null → 2
 const beforeVal = (c) => {
   const rel = relOf(c);
   if (rel) return c.fieldName === 'deleted' ? relationValueText(rel, relationTargetId(rel, c), c.masked) : null;
+  const ref = referenceOf(references.value, c);
+  if (ref) return referenceValueText(ref, c.before, c.masked);
   return c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before)) : c.before;
 };
 const afterVal = (c) => {
   const rel = relOf(c);
   if (rel) return relationValueText(rel, relationTargetId(rel, c), c.masked);
+  const ref = referenceOf(references.value, c);
+  if (ref) return referenceValueText(ref, c.newValue, c.masked);
   return c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue)) : c.newValue;
 };
 

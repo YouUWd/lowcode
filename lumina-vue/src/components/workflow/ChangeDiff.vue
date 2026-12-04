@@ -23,6 +23,7 @@
         <span v-if="changeSet.targetDocNo"> · {{ changeSet.targetDocNo }}</span>
         <span v-if="changeSet.targetRecordId != null"> (#{{ changeSet.targetRecordId }})</span>
       </div>
+      <p v-if="references.size" class="text-[10px] text-outline">关联名称按当前资料显示，非历史名称快照。</p>
       <!-- 漂移预警：审批期间业务数据已变化 -->
       <div v-if="changeSet.driftFields?.length" class="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
         <AlertTriangle class="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
@@ -56,12 +57,12 @@
               </td>
               <td class="px-3 py-2 align-top break-all">
                 <span :class="f.changed ? 'text-rose-600 line-through decoration-rose-300' : 'text-on-surface-variant'">
-                  {{ fmt(f.before) }}
+                  {{ fmtField(f, f.before) }}
                 </span>
               </td>
               <td class="px-3 py-2 align-top break-all">
                 <span :class="f.changed ? 'text-emerald-700 font-bold' : 'text-on-surface-variant'">
-                  {{ fmt(f.after) }}
+                  {{ fmtField(f, f.after) }}
                 </span>
               </td>
             </tr>
@@ -82,6 +83,8 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { FileDiff, RotateCw, AlertTriangle } from 'lucide-vue-next';
 import { workflowApi } from '../../api/workflow';
 import { appState } from '../../store/app';
+import { dataEngineApi } from '../../api/dataEngine';
+import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
 
 const props = defineProps({
   businessNo: { type: String, default: '' },
@@ -90,17 +93,36 @@ const props = defineProps({
 
 const loading = ref(false);
 const changeSet = ref(null);
+const references = ref(new Map());
+let loadGeneration = 0;
 
 const load = async () => {
-  if (!props.businessNo) { changeSet.value = null; return; }
+  const generation = ++loadGeneration;
+  changeSet.value = null;
+  references.value = new Map();
+  if (!props.businessNo) { loading.value = false; return; }
   loading.value = true;
   try {
-    changeSet.value = await workflowApi.getChanges(props.businessNo, props.role);
+    const result = await workflowApi.getChanges(props.businessNo, props.role);
+    let refIndex = new Map();
+    if (result?.moduleId) {
+      try {
+        const meta = await dataEngineApi.getModuleMeta(result.moduleId);
+        refIndex = buildReferenceIndex(meta);
+        await loadReferenceNames(refIndex, table => dataEngineApi.getReferenceOptions(result.moduleId, table, props.role));
+      } catch (e) {
+        console.warn('[ChangeDiff] 关联元数据加载失败:', e);
+      }
+    }
+    if (generation !== loadGeneration) return;
+    references.value = refIndex;
+    changeSet.value = result;
   } catch (e) {
+    if (generation !== loadGeneration) return;
     console.warn('[ChangeDiff] 加载变更对比失败:', e);
     changeSet.value = null;
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 };
 
@@ -118,7 +140,11 @@ const driftLabels = computed(() => {
     .join('、');
 });
 
-const fmt = (v) => (v === null || v === undefined || v === '' ? '—' : v);
+const fmtField = (field, value) => {
+  const ref = referenceOf(references.value, { tableName: changeSet.value?.targetEntity, fieldName: field.columnName });
+  const text = ref ? referenceValueText(ref, value, field.masked) : value;
+  return text === null || text === undefined || text === '' ? '—' : text;
+};
 
 watch(() => [props.businessNo, props.role], load);
 // 审批中编辑保存后 (refreshTrigger++) 提案已更新，刷新对比 (businessNo 不变也重载)
