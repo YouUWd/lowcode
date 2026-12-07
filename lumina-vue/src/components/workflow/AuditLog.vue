@@ -5,6 +5,7 @@
        status 视为普通字段成行展示。操作人统一取数据中心当前身份。
        r27 关联 (N:M) 链接按「标签 + 目标名称」单值展示，不再显示 tag_id / order_tags#行号 / null → 2。 -->
   <div class="space-y-4">
+    <p v-if="!loading && !baselineComplete" class="text-xs text-amber-700">此历史版本缺少可信前值基线，无法推断的前值显示为未知。</p>
     <div v-if="loading" class="py-8 flex flex-col items-center gap-2 text-on-surface-variant">
       <RotateCw class="w-5 h-5 text-primary animate-spin" />
       <span class="text-xs">加载操作流水...</span>
@@ -40,7 +41,7 @@
                   <span class="text-[9px] text-outline font-mono" :title="rowChipTitle(c)">[{{ rowChip(c) }}]</span>
                 </div>
                 <div class="ml-4 pl-4 border-l-2 border-outline-variant/25">
-                  <BeforeAfter :before="beforeVal(c)" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" :value-of="snapshotValue(c)" />
+                  <BeforeAfter :before="beforeVal(c)" :beforeUnknown="c.beforeUnknown" :after="afterVal(c)" :changeType="c.changeType" :masked="c.masked" :deleted="c.fieldName === 'deleted'" :single="!!relOf(c)" :name-of="snapshotName(c)" :value-of="snapshotValue(c)" />
                 </div>
               </div>
             </div>
@@ -55,6 +56,8 @@
 import { ref, watch, onMounted } from 'vue';
 import { RotateCw, User, Clock } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
+import { workflowApi } from '../../api/workflow';
+import { attachAuditStatusRounds } from '../../utils/auditStatusRounds';
 import { dataEngineApi } from '../../api/dataEngine';
 import { appState } from '../../store/app';
 import { useDocStatus } from '../../composables/useDocStatus';
@@ -67,12 +70,14 @@ import BeforeAfter from './BeforeAfter.vue';
 const props = defineProps({
   moduleId: { type: String, required: true },
   recordId: { type: [String, Number], default: null },
+  version: { type: [String, Number], default: null },
   role: { type: String, default: 'viewer' },
 });
 
 const { formatStatus } = useDocStatus(() => props.moduleId);
 
 const loading = ref(false);
+const baselineComplete = ref(true);
 const operatorGroups = ref([]);
 const rootTable = ref('');
 const references = ref(new Map());
@@ -87,11 +92,13 @@ const load = async () => {
   if (!props.moduleId || props.recordId === null || props.recordId === undefined) { operatorGroups.value = []; loading.value = false; return; }
   loading.value = true;
   try {
-    const [rows, meta] = await Promise.all([
-      auditApi.getLog(props.moduleId, props.recordId, props.role),
+    const [rows, meta, baseline] = await Promise.all([
+      auditApi.getLog(props.moduleId, props.recordId, props.role, props.version),
       dataEngineApi.getModuleMeta(props.moduleId).catch(() => null),
+      auditApi.getBaseline(props.moduleId, props.recordId, props.role, props.version),
     ]);
     if (generation !== loadGeneration) return;
+    baselineComplete.value = baseline?.complete !== false;
     const list = Array.isArray(rows) ? rows : [];
     rootTable.value = list[0]?.rootTable || meta?.mainTable?.tableName || '';
     // 字段名 → 元数据配置的字段标识 (remark → 备注)，表名 → 显示名 (order_items → 订单明细)
@@ -105,7 +112,13 @@ const load = async () => {
     relations.value = relIndex;
     references.value = refIndex;
     // 回放历史值，为每条变更标注类型 (新增/删除/修改) 与原值
-    const annotated = annotateChangeTypes(list, rootTable.value);
+    const annotatedBase = annotateChangeTypes(list, rootTable.value, baseline?.entries || [], baselineComplete.value)
+      .map(e => relIndex.has(e.tableName) && e.fieldName !== 'deleted' ? { ...e, beforeUnknown: false, changeType: 'add' } : e);
+    // 快照接口失败时仍可查看操作流水，但不得使用当前配置猜历史名称。
+    const logs = annotatedBase.some(e => e.tableName === rootTable.value && e.fieldName === 'status')
+      ? await workflowApi.getRecordLog(props.moduleId, props.recordId).catch(() => []) : [];
+    if (generation !== loadGeneration) return;
+    const annotated = attachAuditStatusRounds(annotatedBase, logs, rootTable.value);
     // 一级：以操作人分区 (operatorId 优先，其次操作人名，系统兜底)
     const opMap = new Map();
     for (const e of annotated) {
@@ -164,14 +177,14 @@ const beforeVal = (c) => {
   if (rel) return c.fieldName === 'deleted' ? relationValueText(rel, relationTargetId(rel, c), c.masked) : null;
   const ref = referenceOf(references.value, c);
   if (ref) return referenceValueText(ref, c.before, c.masked);
-  return c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before)) : c.before;
+  return c.fieldName === 'status' ? (c.before == null ? null : formatStatus(c.before, c.beforeStatusNodes || [])) : c.before;
 };
 const afterVal = (c) => {
   const rel = relOf(c);
   if (rel) return relationValueText(rel, relationTargetId(rel, c), c.masked);
   const ref = referenceOf(references.value, c);
   if (ref) return referenceValueText(ref, c.newValue, c.masked);
-  return c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue)) : c.newValue;
+  return c.fieldName === 'status' ? (c.newValue == null ? null : formatStatus(c.newValue, c.afterStatusNodes || [])) : c.newValue;
 };
 
 const fmtTime = (t) => {
@@ -182,7 +195,7 @@ const fmtTime = (t) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 
-watch(() => [props.moduleId, props.recordId, props.role], load);
+watch(() => [props.moduleId, props.recordId, props.role, props.version], load);
 watch(() => appState.refreshTrigger, load);
 onMounted(load);
 defineExpose({ reload: load });

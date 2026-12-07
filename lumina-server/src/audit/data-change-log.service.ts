@@ -64,9 +64,9 @@ export class DataChangeLogService {
   }
 
   /** 批量写入字段级日志 (同一批次共享 op_time / 身份 / source / ref_id / label) */
-  private async insertEntries(meta: any, rootId: any, entries: LogEntry[], ctx: ChangeCtx) {
+  private async insertEntries(meta: any, rootId: any, entries: LogEntry[], ctx: ChangeCtx, db: Knex | Knex.Transaction = this.businessDb, identityOverride?: any) {
     if (!entries.length) return;
-    const identity = await this.resolveIdentity(ctx.operatorCode);
+    const identity = identityOverride ?? await this.resolveIdentity(ctx.operatorCode);
     const opTime = new Date().toISOString(); // 毫秒精度
     const rows = entries.map(e => ({
       module_code: meta.id,
@@ -84,28 +84,28 @@ export class DataChangeLogService {
       label: ctx.label ?? null,
       op_time: opTime,
     }));
-    await this.businessDb(LOG_TABLE).insert(rows);
+    await db(LOG_TABLE).insert(rows);
   }
 
   /** 抓取某物理版本行的完整单据快照 (主表业务字段 + 子表行 + 中间表链接) */
-  async snapshot(meta: any, physicalId: any): Promise<any> {
+  async snapshot(meta: any, physicalId: any, db: Knex | Knex.Transaction = this.businessDb): Promise<any> {
     const t = meta.mainTable.tableName;
-    const main = (await this.businessDb(t).where('id', physicalId).first()) || {};
+    const main = (await db(t).where('id', physicalId).first()) || {};
     const junctionTables = new Set(meta.relations.map((r: any) => r.junctionTable));
     const subs: Record<string, any[]> = {};
     for (const sub of meta.subTables) {
       if (junctionTables.has(sub.tableName)) continue;
-      subs[sub.tableName] = await this.businessDb(sub.tableName).where(sub.foreignKey, physicalId);
+      subs[sub.tableName] = await db(sub.tableName).where(sub.foreignKey, physicalId);
     }
     const junctions: Record<string, any[]> = {};
     for (const rel of meta.relations) {
-      junctions[rel.junctionTable] = await this.businessDb(rel.junctionTable).where(rel.leftFk, physicalId);
+      junctions[rel.junctionTable] = await db(rel.junctionTable).where(rel.leftFk, physicalId);
     }
     return { main, subs, junctions };
   }
 
   /** 对比前后快照，字段级写入变更 (主表业务字段 + 子表内容 diff + 中间表链接 diff) */
-  async logDiff(meta: any, rootId: any, before: any, after: any, afterPhysicalId: any, ctx: ChangeCtx) {
+  async logDiff(meta: any, rootId: any, before: any, after: any, afterPhysicalId: any, ctx: ChangeCtx, db: Knex | Knex.Transaction = this.businessDb, identity?: any) {
     const entries: LogEntry[] = [];
     const t = meta.mainTable.tableName;
     // 主表业务字段 (status 由 logStatus 单独记录)
@@ -124,12 +124,14 @@ export class DataChangeLogService {
       const bRows = before?.subs?.[sub.tableName] || [];
       const aRows = after?.subs?.[sub.tableName] || [];
       const bizCols = sub.fields
-        .filter((f: any) => f.columnName !== 'id' && f.columnName !== sub.foreignKey && f.columnName !== 'created_at' && f.columnName !== 'updated_at')
+        .filter((f: any) => f.columnName !== 'id' && f.columnName !== 'logical_id' && f.columnName !== sub.foreignKey && f.columnName !== 'created_at' && f.columnName !== 'updated_at')
         .map((f: any) => f.columnName);
-      const bById = new Map<any, any>(bRows.map((r: any) => [r.id, r]));
-      const aById = new Map<any, any>(aRows.map((r: any) => [r.id, r]));
+      // 历史缺失逻辑身份时仅回退同一物理 ID，不按内容或顺序推断血缘。
+      const identity = (r: any) => String(r.logical_id ?? r.id);
+      const bById = new Map<any, any>(bRows.map((r: any) => [identity(r), r]));
+      const aById = new Map<any, any>(aRows.map((r: any) => [identity(r), r]));
       for (const r of aRows) {
-        const b = bById.get(r.id);
+        const b = bById.get(identity(r));
         if (b) {
           // 同 id 行：仅记录发生变化的字段 (修改)
           for (const c of bizCols) if (!this.valuesEqual(b[c], r[c])) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: c, newValue: r[c] ?? null });
@@ -138,7 +140,7 @@ export class DataChangeLogService {
           for (const c of bizCols) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: c, newValue: r[c] ?? null });
         }
       }
-      for (const r of bRows) if (!aById.has(r.id)) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: 'deleted', newValue: null });
+      for (const r of bRows) if (!aById.has(identity(r))) entries.push({ tableName: sub.tableName, recordId: r.id, fieldName: 'deleted', newValue: null });
     }
     // 中间表链接 diff (新增 tag 记 rightFk，移除记 deleted)
     // 移除链接时 new_value 保留「被移除的目标 id」(其它表删除仍记 null)：
@@ -151,20 +153,21 @@ export class DataChangeLogService {
       for (const l of aLinks) if (!bIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: rel.rightFk, newValue: l[rel.rightFk] });
       for (const l of bLinks) if (!aIds.has(l[rel.rightFk])) entries.push({ tableName: rel.junctionTable, recordId: l.id, fieldName: 'deleted', newValue: l[rel.rightFk] ?? null });
     }
-    await this.insertEntries(meta, rootId, entries, ctx);
+    await this.insertEntries(meta, afterPhysicalId, entries, ctx, db, identity);
   }
 
   /** 记录生命周期 status 变迁 (field_name=status) */
-  async logStatus(meta: any, rootId: any, physicalId: any, newStatus: number, ctx: ChangeCtx) {
-    await this.insertEntries(meta, rootId, [
+  async logStatus(meta: any, rootId: any, physicalId: any, newStatus: number, ctx: ChangeCtx, db: Knex | Knex.Transaction = this.businessDb, identity?: any) {
+    await this.insertEntries(meta, physicalId, [
       { tableName: meta.mainTable.tableName, recordId: physicalId, fieldName: 'status', newValue: newStatus },
-    ], ctx);
+    ], ctx, db, identity);
   }
 
   /** 记录单据删除 (每个物理版本行一条 deleted) */
-  async logDelete(meta: any, rootId: any, physicalIds: any[], ctx: ChangeCtx) {
-    const entries = physicalIds.map(pid => ({ tableName: meta.mainTable.tableName, recordId: pid, fieldName: 'deleted', newValue: null }));
-    await this.insertEntries(meta, rootId, entries, ctx);
+  async logDelete(meta: any, rootId: any, physicalIds: any[], ctx: ChangeCtx, db: Knex | Knex.Transaction = this.businessDb, identity?: any) {
+    for (const pid of physicalIds) {
+      await this.insertEntries(meta, pid, [{ tableName: meta.mainTable.tableName, recordId: pid, fieldName: 'deleted', newValue: null }], ctx, db, identity);
+    }
   }
 
   /**
@@ -188,7 +191,7 @@ export class DataChangeLogService {
     if (!meta?.mainTable || !rows.length) return out;
     const pMap = permMap || await this.permissionsService.getFieldPermissionsForRole(roleCode);
     const mainTable = meta.mainTable.tableName;
-    const versioned = (meta.mainTable.fields || []).some((f: any) => f.columnName === 'logical_id');
+    const versioned = typeof meta.mainTable.isVersioned === 'boolean' ? meta.mainTable.isVersioned : (meta.mainTable.fields || []).some((f: any) => f.columnName === 'version');
     const mainNoField = this.pickSummaryField(meta.mainTable, new Set(SYSTEM_COLUMNS));
     const canReadMainNo = mainNoField
       ? this.permissionsService.hasReadPermission(roleCode, mainTable, mainNoField.columnName, pMap)
@@ -199,9 +202,7 @@ export class DataChangeLogService {
     // 同时查询 root_id 关联的全部主表版本行，以便子表/中间表也能拿到所属单据号与版本
     const rootIds = [...new Set(rows.map(r => r.root_id).filter(v => v != null))];
     let mainRows: any[] = [];
-    if (versioned && rootIds.length) {
-      mainRows = await this.businessDb(mainTable).whereIn('logical_id', rootIds);
-    } else if (mainIds.length || rootIds.length) {
+    if (mainIds.length || rootIds.length) {
       mainRows = await this.businessDb(mainTable).whereIn('id', [...new Set([...mainIds, ...rootIds])]);
     }
     const mainById = new Map<any, any>(mainRows.map((m: any) => [m.id, m]));
@@ -303,28 +304,107 @@ export class DataChangeLogService {
     });
   }
 
-  /** 字段级完整审计日志 (按变更时间升序、同批次内按 id；按角色脱敏) */
-  async getChangeLog(moduleId: string, recordId: any, roleCode: string) {
+  /** API 接收单据逻辑 ID + 可选版本，日志始终按物理主表行隔离。 */
+  private async resolveRootVersion(meta: any, recordId: any, version?: number | null): Promise<any> {
+    const versioned = typeof meta.mainTable.isVersioned === 'boolean' ? meta.mainTable.isVersioned :
+      (meta.mainTable.fields || []).some((f: any) => f.columnName === 'version');
+    if (!versioned) return { id: recordId, version: null };
+    let q = this.businessDb(meta.mainTable.tableName).where('logical_id', recordId);
+    if (version !== undefined && version !== null) q = q.where('version', version);
+    else q = q.where('status', '<>', -99).orderBy('version', 'desc');
+    const row = await q.select('id', 'version').first();
+    if (row) return row;
+    let deleted = this.businessDb('document_deleted_version').where({ root_table: meta.mainTable.tableName, logical_id: recordId });
+    if (version !== undefined && version !== null) deleted = deleted.where('version', version);
+    else deleted = deleted.where('status', '<>', -99).orderBy('version', 'desc');
+    const tombstone = await deleted.first();
+    if (!tombstone) throw new NotFoundException(version != null ? `版本不存在: v${version}` : '单据不存在');
+    return { id: tombstone.root_id, version: tombstone.version };
+  }
+
+  private async resolvePhysicalRoot(meta: any, recordId: any, version?: number | null): Promise<any> {
+    return (await this.resolveRootVersion(meta, recordId, version)).id;
+  }
+
+  private rootQuery(meta: any, physicalId: any) {
+    return this.businessDb(LOG_TABLE)
+      .where({ root_table: meta.mainTable.tableName, root_id: physicalId })
+      .whereNotExists(this.businessDb('audit_root_unresolved').select(this.businessDb.raw('1'))
+        .whereRaw('audit_root_unresolved.log_id = data_change_log.id'));
+  }
+
+  /** 旧日志归属不明时只报告数量，不能将其猜分到某个版本。 */
+  async getUnresolvedCount(moduleId: string, logicalId: any) {
     const meta = await this.getMeta(moduleId);
-    const rows = await this.businessDb(LOG_TABLE)
-      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('op_time', 'asc').orderBy('id', 'asc');
+    const row = await this.businessDb('audit_root_unresolved as u')
+      .join('data_change_log as l', 'u.log_id', 'l.id')
+      .where({ 'l.root_table': meta.mainTable.tableName, 'l.root_id': logicalId }).count({ total: '*' }).first();
+    return { count: Number(row?.total ?? 0) };
+  }
+
+  /** 每版本的前值基线，不作为日志事件；所有字段按当前角色逐列脱敏。 */
+  async getVersionBaseline(moduleId: string, recordId: any, roleCode: string, version?: number | null) {
+    const meta = await this.getMeta(moduleId);
+    const resolved = await this.resolveRootVersion(meta, recordId, version);
+    const physicalId = resolved.id;
+    const entry = await this.businessDb('document_version_baseline').where({ root_table: meta.mainTable.tableName, root_id: physicalId }).first();
+    if (!entry) return { entries: [], complete: !(Number(resolved.version) > 1) };
+    const snapshot = JSON.parse(entry.snapshot);
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode || 'viewer');
+    const result: any[] = [];
+    let complete = true;
+    const hasField = (row: any, field: string) => Object.prototype.hasOwnProperty.call(row || {}, field);
+    const add = (table: string, rowId: any, field: string, value: any) => {
+      const readable = this.permissionsService.hasReadPermission(roleCode || 'viewer', table, field, permMap);
+      result.push({ tableName: table, recordId: rowId, fieldName: field, newValue: readable ? (value ?? null) : '***', masked: !readable });
+    };
+    for (const f of meta.mainTable.fields) if (!SYSTEM_COLUMNS.includes(f.columnName) || f.columnName === 'status') {
+      if (hasField(snapshot.main, f.columnName)) add(meta.mainTable.tableName, physicalId, f.columnName, snapshot.main[f.columnName]);
+      else complete = false;
+    }
+    const junctions = new Set(meta.relations.map((r: any) => r.junctionTable));
+    for (const sub of meta.subTables) {
+      if (junctions.has(sub.tableName)) continue;
+      if (!hasField(snapshot.subs, sub.tableName)) complete = false;
+      for (const row of snapshot.subs?.[sub.tableName] || []) {
+        for (const f of sub.fields) if (!SYSTEM_COLUMNS.includes(f.columnName) && f.columnName !== sub.foreignKey) {
+          if (hasField(row, f.columnName)) add(sub.tableName, row.id, f.columnName, row[f.columnName]);
+          else complete = false;
+        }
+      }
+    }
+    for (const rel of meta.relations) {
+      if (!hasField(snapshot.junctions, rel.junctionTable)) complete = false;
+      for (const row of snapshot.junctions?.[rel.junctionTable] || []) {
+        if (hasField(row, rel.rightFk)) add(rel.junctionTable, row.id, rel.rightFk, row[rel.rightFk]);
+        else complete = false;
+      }
+    }
+    return { entries: result, complete };
+  }
+
+  /** 字段级完整审计日志 (按变更时间升序、同批次内按 id；按角色脱敏) */
+  async getChangeLog(moduleId: string, recordId: any, roleCode: string, version?: number | null) {
+    const meta = await this.getMeta(moduleId);
+    const physicalId = await this.resolvePhysicalRoot(meta, recordId, version);
+    const rows = await this.rootQuery(meta, physicalId).orderBy('op_time', 'asc').orderBy('id', 'asc');
     return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
   /** 某物理版本行的主表变更记录 (供版本详情) */
   async getRecordChanges(moduleId: string, recordId: any, roleCode: string, physicalId: any) {
     const meta = await this.getMeta(moduleId);
-    const rows = await this.businessDb(LOG_TABLE)
-      .where({ root_table: meta.mainTable.tableName, root_id: recordId, table_name: meta.mainTable.tableName, record_id: physicalId })
+    const rows = await this.rootQuery(meta, physicalId)
+      .where({ table_name: meta.mainTable.tableName, record_id: physicalId })
       .orderBy('op_time', 'asc').orderBy('id', 'asc');
     return this.decorate(rows, roleCode || 'viewer', meta);
   }
 
   /** 基于 status 的汇总日志：status 变迁史 + 按 ref_id 批次聚合 (每批含 status 与字段变更) */
-  async getStatusSummary(moduleId: string, recordId: any, roleCode: string) {
+  async getStatusSummary(moduleId: string, recordId: any, roleCode: string, version?: number | null) {
     const meta = await this.getMeta(moduleId);
-    const rows = await this.businessDb(LOG_TABLE)
-      .where({ root_table: meta.mainTable.tableName, root_id: recordId }).orderBy('op_time', 'asc').orderBy('id', 'asc');
+    const physicalId = await this.resolvePhysicalRoot(meta, recordId, version);
+    const rows = await this.rootQuery(meta, physicalId).orderBy('op_time', 'asc').orderBy('id', 'asc');
     const decorated = await this.decorate(rows, roleCode || 'viewer', meta);
     const batches = new Map<string, any>();
     for (const e of decorated) {

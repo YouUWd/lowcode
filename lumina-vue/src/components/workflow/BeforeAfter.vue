@@ -17,6 +17,7 @@ import { ArrowRight } from 'lucide-vue-next';
 
 const props = defineProps({
   before: { default: null },
+  beforeUnknown: { type: Boolean, default: false },
   after: { default: null },
   changeType: { type: String, default: 'update' }, // add / delete / update
   masked: { type: Boolean, default: false },
@@ -39,13 +40,13 @@ const fmt = (v) => {
   }
   return String(v);
 };
-const beforeText = computed(() => fmt(props.before));
+const beforeText = computed(() => props.beforeUnknown ? '历史前值未知' : fmt(props.before));
 const afterText = computed(() => (props.deleted ? '已删除' : fmt(props.after)));
 const isEmptyBefore = computed(() => props.before === '');
 
 const beforeClass = computed(() => {
   // 新增：原值本不存在(null) → 中性弱化斜体；其余：玫红 (被替换/被删除的旧值)
-  if (props.changeType === 'add') return 'bg-surface-container-high text-outline border-outline-variant/30 italic';
+  if (props.beforeUnknown || props.changeType === 'add') return 'bg-surface-container-high text-outline border-outline-variant/30 italic';
   // 空字符串 "" 不加删除线 (r20)；普通值用 line-through
   const strike = isEmptyBefore.value ? '' : ' line-through decoration-rose-400';
   return 'bg-rose-100 text-rose-800 border-rose-300' + strike + (props.masked ? ' italic' : '');

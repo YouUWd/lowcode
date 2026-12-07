@@ -23,7 +23,7 @@ test('未保存直接提交：草稿是回放基线，提交节点只显示实�
     entry('submit','REQ-1','orders',7,'status',1),
   ]);
   assert.equal(flows.length, 2); assert.equal(flows[0].isDraft, true);
-  assert.equal(flows[1].key, 'REQ-1'); assert.equal(flows[1].nodes[0].statusResult, 1);
+  assert.equal(flows[1].key, 'REQ-1'); assert.equal(flows[1].nodes[0].nodeName, '提交'); assert.equal(flows[1].nodes[0].statusResult, 1);
   const cs = changesOf(flows[1]);
   assert.equal(cs.some(c => c.fieldName === 'order_no'), false);
   assert.deepEqual(cs.filter(c => c.tableName === 'orders').map(c => [c.fieldName,c.before,c.after,c.changeType]), [
@@ -76,4 +76,52 @@ test('审批中同节点净变更与关联反复增删保持原有语义', () =>
   const node=flows[1].nodes.find(n=>n.nodeName==='主管');
   assert.equal(node.statusResult,2);
   assert.deepEqual(node.changes.map(c=>[c.fieldName,c.before,c.after,c.changeType]),[['amount',10,18,'update']]);
+});
+
+test('版本独立日志回放比较基线，但不把基线显示为新增记录', () => {
+  const entries = [
+    entry('submit','REQ-1','orders',8,'amount',40),
+    entry('submit','REQ-1','order_items',30,'qty',2),
+    entry('submit','REQ-1','orders',8,'status',1),
+  ];
+  const baseline = [
+    entry('baseline',null,'orders',8,'amount',30),
+    entry('baseline',null,'order_items',30,'qty',1),
+  ];
+  const flows = summarizeApprovalChanges({ entries, baseline, logs: [{id:12,businessNo:'REQ-1'}], rootTable, recordId: 7, relationIndex });
+  assert.equal(flows.length, 1);
+  assert.deepEqual(changesOf(flows[0]).map(c => [c.fieldName,c.before,c.after,c.changeType]), [
+    ['amount',30,40,'update'], ['qty',1,2,'update'],
+  ]);
+});
+
+test('旧版本缺少基线时，未知前值不伪称新增，后续可按本版本历史回放', () => {
+  const entries = [entry('submit','REQ-1','orders',8,'amount',40), entry('approval','REQ-1','orders',8,'amount',45)];
+  const result = summarizeApprovalChanges({ entries, baselineComplete:false, logs:[{id:12,businessNo:'REQ-1'}], rootTable, recordId:7, relationIndex });
+  const changes = result.flatMap(f => f.nodes.flatMap(n => n.changes));
+  assert.equal(changes[0].beforeUnknown, true);
+  assert.equal(changes[0].changeType, 'unknown');
+});
+
+test('标志附着原有节点卡片，只显示对应节点最近动作，不插入动作卡片', () => {
+  const entries = [entry('submit','REQ-1','orders',7,'status',1),
+    entry('approval','2','orders',7,'status',2,{label:'主管-通过'}),
+    entry('approval','3','orders',7,'status',1,{label:'财务-驳回'})];
+  const logs = [
+    {id:1,businessNo:'REQ-1',action:'submit'}, {id:2,businessNo:'REQ-1',action:'pass',nodeName:'主管'},
+    {id:3,businessNo:'REQ-1',action:'reject',nodeName:'财务',comment:'退回主管'},
+    {id:4,businessNo:'REQ-1',action:'pass',nodeName:'主管'}, {id:5,businessNo:'REQ-1',action:'resubmit'},
+    {id:6,businessNo:'REQ-1',action:'pass',nodeName:'无变动卡片'}, {id:7,businessNo:'REQ-2',action:'reject',nodeName:'主管'},
+  ];
+  const [flow] = summarize(entries,logs);
+  assert.deepEqual(flow.nodes.map(n => n.nodeName), ['提交','主管','财务']);
+  assert.deepEqual(flow.nodes.map(n => n.latestAction?.id), [5,4,3]);
+  assert.equal(flow.nodes[2].latestAction.comment, '退回主管');
+});
+test('不存在可靠主表提交审计时，不为本版本节点添加动作标志', () => {
+  const entries = [entry('save','S1','orders',7,'amount',10),entry('approval','12','orders',7,'status',2,{label:'主管-通过'})];
+  const result = summarize(entries,[{id:12,businessNo:'REQ-1',action:'pass',nodeName:'主管'}]);
+  assert.ok(result.flatMap(f=>f.nodes).every(n=>!n.latestAction));
+  const wrongRoot = summarize([entry('submit','REQ-1','order_items',3,'qty',2)],[{id:1,businessNo:'REQ-1',action:'submit'}]);
+  assert.ok(wrongRoot.flatMap(f=>f.nodes).every(n=>!n.latestAction));
 });

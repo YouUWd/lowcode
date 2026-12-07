@@ -49,7 +49,8 @@
               <td class="px-6 py-4 border-r border-slate-200">{{ biz.businessNo }}</td>
               <td class="px-6 py-4 border-r border-slate-200">{{ biz.targetEntity }}</td>
               <td class="px-6 py-4 border-r border-slate-200">
-                <span v-if="biz.macroStatus === 1" class="px-2.5 py-1 text-xs font-medium rounded bg-blue-50 text-blue-600">审批中</span>
+                <span v-if="biz.returnedToSubmitter" class="px-2.5 py-1 text-xs font-medium rounded bg-amber-50 text-amber-700">等待提交</span>
+                <span v-else-if="biz.macroStatus === 1" class="px-2.5 py-1 text-xs font-medium rounded bg-blue-50 text-blue-600">审批中</span>
                 <span v-else-if="biz.macroStatus === 99" class="px-2.5 py-1 text-xs font-medium rounded bg-emerald-50 text-emerald-600">已生效</span>
                 <span v-else class="px-2.5 py-1 text-xs font-medium rounded bg-rose-50 text-rose-600">已作废</span>
               </td>
@@ -254,9 +255,7 @@ const submitStart = async () => {
   const record = targetRecords.value.find(r => r.id === startForm.recordId);
   if (!record || !targetMeta.value?.mainTable) return;
 
-  const submitterId = appState.simulationMode === 'user'
-    ? appState.currentWorkflowUser
-    : appState.currentWorkflowRole;
+  const submitterId = appState.currentUser;
 
   // 载荷携带目标记录快照 (剔除脱敏值)，供审批通过后业务回写使用
   const payload = {};

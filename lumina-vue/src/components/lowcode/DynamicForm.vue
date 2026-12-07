@@ -42,7 +42,7 @@
         <Link class="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
         <p class="text-xs text-on-surface-variant leading-relaxed">
           单据处于 <span class="font-bold text-amber-700">{{ currentNodeName || docStatusLabel }}</span>。您是当前审批节点的相关人员且有编辑权限，
-          可直接修改表单；点击「保存修改」更新审批提案（不推进节点），修改后的值将待下一节点审批人确认。
+          可直接修改表单；点击「保存」仅保存、不推进节点。<template v-if="embedded">点击「通过」或「驳回」时，未保存的修改会先保存。</template>
         </p>
       </div>
 
@@ -128,7 +128,7 @@
           <!-- We show the fields of JOIN table, bound with joint key. Since it's N:1, they are reference columns -->
           <!-- In typical dynamic save, reference JOIN fields are readonly in this form because we only save references -->
           <div v-for="t in metaData.joinTables" :key="t.tableName" class="col-span-1 md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div v-for="field in t.fields" :key="field.columnName" class="space-y-1">
+            <div v-for="field in t.fields.filter(f => f.columnName !== 'logical_id')" :key="field.columnName" class="space-y-1">
               <label class="text-xs font-bold text-on-surface-variant flex items-center gap-1.5">
                 <Link class="w-3.5 h-3.5 text-secondary" />
                 <span>{{ t.tableNameLabel || t.tableName }} - {{ field.label }}</span>
@@ -271,6 +271,7 @@ import { dataEngineApi } from '../../api/dataEngine';
 import client from '../../api/client';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { useApprovalEdit } from '../../composables/useApprovalEdit';
+import { approvalEditDiff } from '../../utils/approvalEditDiff';
 import { workflowApi } from '../../api/workflow';
 import { appState } from '../../store/app';
 
@@ -316,6 +317,8 @@ const metaData = ref({ mainTable: null, subTables: [], joinTables: [], relations
 const rolePermissions = ref([]); // Table fields bitmasks configured for this role
 
 const formData = ref({});
+// 仅在成功读取工作版本后建立基线，避免把加载失败误认为无修改。
+let savedFormSnapshot = null;
 const relationOptions = reactive({}); // Available options for N:M relations
 const loadingRelationOptions = reactive({});
 const referenceOptions = reactive({});
@@ -325,6 +328,7 @@ let referenceRequestGeneration = 0;
 
 // 主表是否版本化 (含 logical_id + version)
 const isVersioned = computed(() => {
+  if (typeof metaData.value.mainTable?.isVersioned === 'boolean') return metaData.value.mainTable.isVersioned;
   const cols = (metaData.value.mainTable?.fields || []).map(f => f.columnName);
   return cols.includes('logical_id') && cols.includes('version');
 });
@@ -335,7 +339,7 @@ const VERSION_SYSTEM_COLUMNS = ['logical_id', 'version', 'status'];
 const mainTableFields = computed(() => {
   if (!metaData.value.mainTable) return [];
   // Exclude 'id', 'created_at', 'updated_at' from manual inputs
-  const skip = ['id', 'created_at', 'updated_at'];
+  const skip = ['id', 'logical_id', 'created_at', 'updated_at'];
   if (isVersioned.value) skip.push(...VERSION_SYSTEM_COLUMNS);
   return metaData.value.mainTable.fields.filter(f => !skip.includes(f.columnName));
 });
@@ -355,10 +359,10 @@ const docStatusLabel = computed(() => formatDocStatusLabel(docStatus.value));
 // ---------- 审批中编辑 ----------
 // 审批在途 (0<status<99) 时，当前审批节点的相关人员 (工作流身份可办理待办任务) 若有编辑权限，
 // 可编辑在途表单；保存更新提案 (工作版本行 + 实例 payload)，不推进节点，待下一节点确认。
-const { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, reloadApproval } =
+const { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, returnedToSubmitter, reloadApproval } =
   useApprovalEdit(() => props.moduleId, () => props.recordId);
 const inFlight = computed(() =>
-  isVersioned.value && isEditMode.value && docStatus.value > 0 && docStatus.value < 99
+  isVersioned.value && isEditMode.value && ((docStatus.value > 0 && docStatus.value < 99) || (docStatus.value === 0 && returnedToSubmitter.value))
 );
 // 审批中编辑模式下，字段权限取当前工作流角色 (审批角色已授予编辑权限)；否则取数据中心角色。
 const effectiveRole = computed(() =>
@@ -396,6 +400,7 @@ const editableSubTables = computed(() =>
 const getSubFields = (subTable) => {
   return subTable.fields.filter(f => 
     f.columnName !== 'id' && 
+    f.columnName !== 'logical_id' &&
     f.columnName !== subTable.foreignKey &&
     f.columnName !== 'created_at' &&
     f.columnName !== 'updated_at'
@@ -409,7 +414,7 @@ const isLongTextField = (fieldName) => {
 };
 
 // 系统维护列：不由表单录入，也不随保存载荷提交 (后端自动注入/更新)
-const SYSTEM_COLUMNS = ['id', 'created_at', 'updated_at'];
+const SYSTEM_COLUMNS = ['id', 'logical_id', 'created_at', 'updated_at'];
 
 // Defensive UX permission validator (Unix-style mask validation)
 const isFieldWritable = (tableName, columnName, itemId = null) => {
@@ -454,6 +459,7 @@ const hasAnyWritableField = computed(() => {
 
 const loadMetadataAndPermissions = async () => {
   loadingMeta.value = true;
+  savedFormSnapshot = null;
   changeMode.value = false; // 切换单据/模块/角色或重载时退出变更模式
   try {
     // 1. Load lowcode metadata
@@ -561,6 +567,7 @@ const loadRecordDetails = async () => {
       Object.keys(res).forEach(key => {
         formData.value[key] = res[key];
       });
+      savedFormSnapshot = JSON.parse(JSON.stringify(formData.value));
     }
   } catch (err) {
     console.error('加载记录详情失败:', err);
@@ -707,11 +714,11 @@ const validateRequired = () => {
 // - 仅携带当前场景可写的业务字段，剔除系统列 (id/时间戳/外键) 与脱敏值 '***'
 // - JOIN 参考表数据不提交 (后端只维护主表/子表/多对多中间表)
 // - 多对多关系仅提交 [{ id }]
-const buildSavePayload = () => {
+const buildSavePayload = (data = formData.value) => {
   const payload = {};
   const main = metaData.value.mainTable;
   if (main) {
-    const mainObj = formData.value[main.tableName] || {};
+    const mainObj = data[main.tableName] || {};
     const mainPayload = {};
     if (isEditMode.value && mainObj.id !== undefined && mainObj.id !== null) {
       mainPayload.id = mainObj.id;
@@ -727,7 +734,7 @@ const buildSavePayload = () => {
   }
 
   editableSubTables.value.forEach(sub => {
-    const rows = formData.value[sub.tableName] || [];
+    const rows = data[sub.tableName] || [];
     payload[sub.tableName] = rows.map(row => {
       const item = {};
       if (row.id !== undefined && row.id !== null) item.id = row.id;
@@ -743,7 +750,7 @@ const buildSavePayload = () => {
   });
 
   metaData.value.relations.forEach(rel => {
-    const list = formData.value[rel.rightTable] || [];
+    const list = data[rel.rightTable] || [];
     payload[rel.rightTable] = list
       .filter(item => item && item.id !== undefined && item.id !== null)
       .map(item => ({ id: item.id }));
@@ -753,8 +760,8 @@ const buildSavePayload = () => {
 };
 
 // 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (提交审批 / 保存变更草稿共用)
-const buildProposalPayload = () => {
-  const full = buildSavePayload();
+const buildProposalPayload = (data = formData.value) => {
+  const full = buildSavePayload(data);
   const main = metaData.value.mainTable;
   const mainFields = { ...(full[main.tableName] || {}) };
   delete mainFields.id; // 逻辑 id 由后端按 recordId 定位，提案不携带
@@ -818,8 +825,8 @@ const handleSubmit = async () => {
       // 保存 = 只更新表单内容：原地回读落库值，不重挂载表单、不发起审批、不改单据状态
       if (isEditMode.value) await loadRecordDetails();
       notifySuccess(isEditMode.value
-        ? (isVersioned.value ? '已保存，单据仍为草稿；需要审批时再点「提交审批」。' : '已保存。')
-        : '已创建草稿，可继续编辑或提交审批。');
+        ? (isVersioned.value ? '已保存，单据仍等待提交；需要审批时再点「提交审批」。' : '已保存。')
+        : '已创建单据，等待提交，可继续编辑或提交审批。');
       emit('save-success', res);
     }
   } catch (err) {
@@ -832,7 +839,7 @@ const handleSubmit = async () => {
 
 // 审批中编辑保存：当前审批节点人员修改在途表单 → 更新提案 (工作版本行 + 实例 payload)，
 // 不推进节点、不离开表单，编辑后的值待下一节点审批人确认 (随后在审批面板「通过」流转)。
-const saveApprovalEdit = async () => {
+const saveApprovalEdit = async ({ payload: providedPayload, quiet = false } = {}) => {
   if (!hasAnyWritableField.value) {
     notifyError('当前身份在本模块没有任何可写字段，无法编辑。');
     return;
@@ -843,18 +850,73 @@ const saveApprovalEdit = async () => {
   submitting.value = true;
   try {
     // 完整单据提案：主表业务字段 + 子表明细 + 多对多关联 (与变更副本一致，避免丢字段)
-    const payload = buildProposalPayload();
+    const payload = providedPayload ?? buildProposalPayload();
     // userId=工作流身份 (鉴权/路由)；operator=数据中心当前人员 (审计/展示操作人)
     const routingUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
     await workflowApi.updateProposal(approvalBusinessNo.value, payload, routingUser, undefined, appState.currentUser);
-    notifySuccess('修改已保存，将待下一节点审批人确认。');
+    if (!quiet) notifySuccess('修改已保存，将待下一节点审批人确认。');
     await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
     appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文
+    return true;
   } catch (err) {
     notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
+    return false;
   } finally {
     submitting.value = false;
   }
+};
+
+// 身份或权限切换后，不能把已输入但当前已不可写的修改静默丢弃。
+const hasUnwritableChanges = () => {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const main = metaData.value.mainTable;
+  const oldMain = savedFormSnapshot[main.tableName] || {};
+  const newMain = formData.value[main.tableName] || {};
+  for (const f of main.fields) {
+    if (SYSTEM_COLUMNS.includes(f.columnName) || (isVersioned.value && VERSION_SYSTEM_COLUMNS.includes(f.columnName))) continue;
+    if (!same(normalizeValue(f, oldMain[f.columnName]), normalizeValue(f, newMain[f.columnName])) && !isFieldWritable(main.tableName, f.columnName)) return true;
+  }
+  for (const sub of editableSubTables.value) {
+    const oldRows = savedFormSnapshot[sub.tableName] || [];
+    const rows = formData.value[sub.tableName] || [];
+    if (formLocked.value && !same(oldRows, rows)) return true;
+    for (const row of rows) {
+      const old = row.id == null ? null : oldRows.find(r => String(r.id) === String(row.id));
+      for (const f of sub.fields) {
+        if (SYSTEM_COLUMNS.includes(f.columnName) || f.columnName === sub.foreignKey) continue;
+        const val = normalizeValue(f, row[f.columnName]);
+        if (!old && isEmptyValue(val)) continue;
+        if (!same(old ? normalizeValue(f, old[f.columnName]) : undefined, val) && !isFieldWritable(sub.tableName, f.columnName, row.id)) return true;
+      }
+    }
+  }
+  if (formLocked.value) for (const rel of metaData.value.relations) {
+    const ids = rows => (rows || []).map(r => r.id);
+    if (!same(ids(savedFormSnapshot[rel.rightTable]), ids(formData.value[rel.rightTable]))) return true;
+  }
+  return false;
+};
+
+// 通过/驳回前只保存用户未手动保存的变化；没有变化不产生编辑任务或日志。
+const prepareApprovalAction = async (businessNo) => {
+  if (loadingMeta.value || !savedFormSnapshot || !metaData.value.mainTable) {
+    notifyError('单据内容尚未成功加载，无法确认未保存修改，请刷新后重试。');
+    return { ok: false, saved: false };
+  }
+  if (hasUnwritableChanges()) {
+    notifyError('表单含当前身份无法保存的修改，请切回有权限的身份或恢复原值后重试。');
+    return { ok: false, saved: false };
+  }
+  const before = buildProposalPayload(savedFormSnapshot);
+  const after = buildProposalPayload();
+  const payload = approvalEditDiff(before, after);
+  if (!Object.keys(payload).length) return { ok: true, saved: false };
+  if (!approvalEditMode.value || approvalBusinessNo.value !== businessNo) {
+    notifyError('审批编辑上下文已变化，无法保存未提交的修改，请核对后重试。');
+    return { ok: false, saved: false };
+  }
+  const saved = await saveApprovalEdit({ payload, quiet: true });
+  return { ok: saved === true, saved: saved === true };
 };
 
 // ---------- 底部数据动作 (嵌入模式由 DocumentView 渲染，独立模式由本表单底部渲染) ----------
@@ -869,15 +931,15 @@ const bottomActions = computed(() => {
   if (changeMode.value) {
     return [
       { key: 'cancelChange', label: '取消变更', variant: 'ghost', onClick: cancelChange },
-      { key: 'saveChangeDraft', label: busy ? '保存中…' : '保存草稿', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveChangeDraft, title: '把变更副本保存为草稿新版本，不发起审批' },
+      { key: 'saveChangeDraft', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveChangeDraft, title: '把变更副本保存为等待提交的新版本，不发起审批' },
       { key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable, onClick: submitApproval, title: '基于当前版本生成新版本并提交审批，原归档版本保持不变' },
     ];
   }
   if (approvalEditMode.value) {
-    return [{ key: 'saveApprovalEdit', label: busy ? '保存中…' : '保存修改', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveApprovalEdit, title: '保存修改更新审批提案，不推进节点，待下一节点审批人确认' }];
+    return [{ key: 'saveApprovalEdit', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable, onClick: saveApprovalEdit, title: '保存修改更新审批提案，不推进节点，待下一节点审批人确认' }];
   }
   const acts = [
-    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '仅更新表单内容并落库，单据保持草稿状态，不发起审批' : '创建草稿单据 (不发起审批)' },
+    { key: 'save', label: busy ? '保存中…' : '保存', icon: 'Save', variant: 'primary', disabled: busy || !writable || !canDirectSave.value, onClick: handleSubmit, title: isEditMode.value ? '仅更新表单内容并落库，单据保持等待提交状态，不发起审批' : '创建等待提交的单据 (不发起审批)' },
   ];
   if (isEditMode.value) {
     acts.push({ key: 'submitApproval', label: '提交审批', icon: 'Send', variant: 'accent', disabled: busy || !writable || !canSubmitApproval.value, onClick: submitApproval, title: '让单据进入审批流程 (当前编辑内容随提交一并落库)，审批通过后归档生效' });
@@ -889,18 +951,18 @@ const actionIcon = (name) => ({ Save, Send, Copy }[name] || Save);
 const footerHint = computed(() => statusHint.value || (!hasAnyWritableField.value ? '当前角色为只读身份，无可写字段' : ''));
 const statusHint = computed(() => {
   if (props.readonly) return '';
-  if (changeMode.value) return '变更副本：可先「保存草稿」，确认后再「提交审批」';
+  if (changeMode.value) return '变更副本：可先「保存」，确认后再「提交审批」';
   if (isFrozen.value && !changeMode.value) return '单据已归档冻结，数据只读';
-  if (approvalEditMode.value) return `${currentNodeName.value || docStatusLabel.value}：您可编辑，保存后待下一节点确认`;
+  if (approvalEditMode.value) return `${currentNodeName.value || docStatusLabel.value}：您可编辑${props.embedded ? '，通过或驳回前会先保存修改' : '，保存后待下一节点确认'}`;
   if (inFlight.value && !approvalEditable.value) return `${docStatusLabel.value}，暂不可编辑或重复发起`;
   if (!hasAnyWritableField.value) return '当前角色为只读身份，无可写字段';
   // 草稿：明确两个动作的分工——保存只更新内容，提交才进入审批流程
-  if (isVersioned.value && isEditMode.value && docStatus.value === 0) return '草稿：保存仅更新表单内容，提交审批后进入审批流程';
+  if (isVersioned.value && isEditMode.value && docStatus.value === 0) return '等待提交：保存仅更新表单内容，提交审批后进入审批流程';
   return '';
 });
 
 defineExpose({
-  bottomActions, statusHint, submitting, docStatusLabel,
+  bottomActions, statusHint, submitting, docStatusLabel, saveApprovalEdit, prepareApprovalAction,
   reload: loadMetadataAndPermissions,
 });
 

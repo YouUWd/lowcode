@@ -131,6 +131,15 @@
                     </div>
                   </div>
 
+                  <div v-if="Number(task.nodeId) === 0" class="text-xs text-amber-700">请创建人前往单据页面修改并重新提交。</div>
+                  <template v-else>
+                  <label class="text-xs">退回目标
+                    <select v-model.number="rejectTargets[task.id]" class="ml-2 border rounded px-2 py-1">
+                      <option :value="undefined">上一步（默认）</option>
+                      <option :value="0">等待提交（创建人）</option>
+                      <option v-for="node in allowedTargets(task)" :key="node.id" :value="node.id">{{ node.name }}</option>
+                    </select>
+                  </label>
                   <div class="flex gap-3 mt-2">
                     <button @click="handleTask(task.id, 'PASS')" class="flex-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-xs font-black py-3.5 rounded-2xl shadow-lg shadow-emerald-500/10 hover:shadow-emerald-500/20 active:scale-[0.98] hover:scale-[1.01] transition-all flex items-center justify-center gap-1.5">
                       <CheckCircle2 class="w-4 h-4" /> 同意批准
@@ -139,6 +148,7 @@
                       <XCircle class="w-4 h-4" /> 驳回
                     </button>
                   </div>
+                  </template>
                 </div>
                 <div v-else class="text-xs font-bold text-on-surface-variant bg-slate-50 p-5 rounded-2xl border border-dashed border-outline-variant/30 flex items-center gap-3 text-on-surface text-left">
                   <Lock class="w-4 h-4 text-slate-300 flex-shrink-0" />
@@ -222,6 +232,13 @@ watch([() => appState.currentWorkflowRole, () => appState.currentWorkflowUser, (
 });
 
 const taskComments = ref({});
+const rejectTargets = ref({});
+const allowedTargets = (task) => {
+  const nodes = currentDetail.value?.nodes || [];
+  const idx = nodes.findIndex(n => n.id === task.nodeId);
+  const visited = new Set((currentDetail.value?.tasks || []).map(t => Number(t.nodeId)));
+  return nodes.slice(0, Math.max(0, idx)).filter(n => visited.has(Number(n.id)));
+};
 const elements = shallowRef([]);
 
 const quickComments = [
@@ -501,7 +518,7 @@ const fetchDetail = async (no) => {
 
 const handleTask = async (taskId, action) => {
   const operator = appState.simulationMode === 'user' ? currentUser.value : currentUserRole.value;
-  const success = await submitWorkflowTask(currentBizNo.value, taskId, action, taskComments.value[taskId], operator);
+  const success = await submitWorkflowTask(currentBizNo.value, taskId, action, taskComments.value[taskId], operator, action === 'REJECT' ? rejectTargets.value[taskId] : undefined);
   if (success) {
     await fetchDetail(currentBizNo.value);
   }
@@ -536,6 +553,7 @@ const getTargetRoleLabel = (task) => {
 };
 
 const hasPermission = (task) => {
+  if (Number(task.nodeId) === 0) return task.assigneeType === 'user' && currentUser.value === task.assignee && appState.currentUser === task.assignee;
   if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
   if (appState.simulationMode === 'user' && workflowUserToRoleMap[appState.currentWorkflowUser] === 'admin') return true;
 
@@ -565,7 +583,7 @@ const hasPermission = (task) => {
 };
 
 const getLogIcon = (l) => l.isSystem ? AlertTriangle : ({ pass: Check, reject: RotateCcw, submit: Send }[l.action] || Info);
-const getLogActionText = (a) => ({ pass: '审核通过', reject: '审核驳回', submit: '发起申请' }[a] || a);
+const getLogActionText = (a) => ({ pass: '审核通过', reject: '审核驳回', submit: '发起申请', resubmit: '重新提交' }[a] || a);
 
 onMounted(async () => {
   if (currentBizNo.value) {

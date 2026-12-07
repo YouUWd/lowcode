@@ -2,7 +2,7 @@
  * 单据生命周期状态规范（参考 Order 模块审批链设计）。
  *
  * 状态值不变（与 workflow macro_status / 审批链节点序号对齐）：
- *   0        草稿（可直接原地保存）
+ *   0        等待提交（可直接原地保存或退回创建人）
  *   (0, 99)  审批在途 —— 值 = 当前待办节点在审批链中的 1-based 序号
  *   99       审批完结（归档冻结）
  *   -99      取消（归档冻结，终态）
@@ -47,7 +47,7 @@ export const formatDocStatus = (status, chainNodes = []) => {
   if (status === null || status === undefined || status === '') return '—';
   const n = Number(status);
   if (Number.isNaN(n)) return String(status); // 非数值业务串原样显示
-  if (n === DOC_STATUS.DRAFT) return '草稿';
+  if (n === DOC_STATUS.DRAFT) return '等待提交';
   if (n === DOC_STATUS.FINALIZED) return '审批完结';
   if (n === DOC_STATUS.CANCELLED) return '取消';
   if (n > 0 && n < DOC_STATUS.FINALIZED) {

@@ -48,7 +48,7 @@ export function useApprovalEdit(moduleIdSource, recordIdSource) {
           id: t.id,
           assignee: t.assignee,
           assigneeType: t.assignee_type || t.assigneeType,
-          nodeId: t.node_id || t.nodeId,
+          nodeId: t.node_id ?? t.nodeId,
           nodeName: t.nodeConfig?.node_name || '',
         }));
       approvalBusinessNo.value = inflight.businessNo;
@@ -59,6 +59,7 @@ export function useApprovalEdit(moduleIdSource, recordIdSource) {
 
   // 办理权限：管理员放行 + 指派对象精确匹配 (与审批面板一致)
   const canHandleTask = (task) => {
+    if (Number(task.nodeId) === 0) return task.assigneeType === 'user' && appState.currentWorkflowUser === task.assignee && appState.currentUser === task.assignee;
     if (appState.simulationMode === 'role' && appState.currentWorkflowRole === 'admin') return true;
     if (appState.simulationMode === 'user' && workflowUserToRoleMap[appState.currentWorkflowUser] === 'admin') return true;
     if (task.assigneeType === 'role') return appState.currentWorkflowRole === task.assignee;
@@ -79,11 +80,12 @@ export function useApprovalEdit(moduleIdSource, recordIdSource) {
     [
       () => toValue(moduleIdSource), () => toValue(recordIdSource),
       () => appState.refreshTrigger,
-      () => appState.currentWorkflowRole, () => appState.currentWorkflowUser, () => appState.simulationMode,
+      () => appState.currentWorkflowRole, () => appState.currentWorkflowUser, () => appState.currentUser, () => appState.simulationMode,
     ],
     load,
     { immediate: true }
   );
 
-  return { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, reloadApproval: load };
+  const returnedToSubmitter = computed(() => pendingTasks.value.some(t => Number(t.nodeId) === 0));
+  return { approvalEditable, approvalRole, approvalBusinessNo, currentNodeName, returnedToSubmitter, reloadApproval: load };
 }

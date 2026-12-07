@@ -17,8 +17,9 @@ export const changeTypeClass = (t) => ({
 }[t] || 'bg-surface-container-low text-outline border-outline-variant/30');
 
 /** 由 before / deleted 判定单条变更类型 */
-export const classifyChange = (before, deleted) => {
+export const classifyChange = (before, deleted, beforeKnown = true) => {
   if (deleted) return 'delete';
+  if (!beforeKnown) return 'unknown';
   if (before === null || before === undefined) return 'add';
   return 'update';
 };
@@ -33,8 +34,9 @@ const runningKey = (e, rootTable) =>
  * 删除行 (field_name='deleted') 的 before 由运行值重建该行被删前的字段快照 {字段:值}，
  * 以便操作流水展示「原值 → 已删除」。
  */
-export function annotateChangeTypes(entries, rootTable) {
+export function annotateChangeTypes(entries, rootTable, baseline = [], baselineComplete = true) {
   const running = new Map();
+  for (const e of baseline) running.set(runningKey(e, rootTable), e.newValue);
   return (entries || []).map((e) => {
     const deleted = e.fieldName === 'deleted';
     if (deleted) {
@@ -46,12 +48,13 @@ export function annotateChangeTypes(entries, rootTable) {
       }
       for (const k of [...running.keys()]) if (k.startsWith(prefix)) running.delete(k);
       const before = Object.keys(snapshot).length ? snapshot : null;
-      return { ...e, before, changeType: 'delete' };
+      return { ...e, before, beforeUnknown: !baselineComplete, changeType: 'delete' };
     }
     const key = runningKey(e, rootTable);
     const before = running.has(key) ? running.get(key) : null;
-    const changeType = classifyChange(before, false);
+    const beforeUnknown = !baselineComplete && !running.has(key);
+    const changeType = classifyChange(before, false, !beforeUnknown);
     running.set(key, e.newValue);
-    return { ...e, before, changeType };
+    return { ...e, before, beforeUnknown, changeType };
   });
 }

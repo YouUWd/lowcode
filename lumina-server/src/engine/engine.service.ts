@@ -15,16 +15,54 @@ export class EngineService {
     private readonly changeLogService: DataChangeLogService,
   ) {}
 
+  /** 待恢复流程禁止修改对应单据，避免重试覆盖新的业务变更。 */
+  async assertNoPendingSync(moduleId: string, logicalId: any, ownJob?: string) {
+    if (logicalId == null) return;
+    let q = this.configDb('workflow_sync_job as j').join('sys_approval_instance as i', 'j.business_no', 'i.business_no')
+      .where({ 'i.module_id': moduleId, 'i.target_record_id': String(logicalId), 'j.state': 'pending' });
+    if (ownJob) q = q.whereNot('j.id', ownJob);
+    const pending = await q.select('j.business_no').first();
+    if (pending) throw new BadRequestException(`单据流程 ${pending.business_no} 存在待恢复的业务同步，请先恢复`);
+  }
+
+  async assertNoActiveWorkflow(moduleId: string, logicalId: any) {
+    const active = await this.configDb('sys_approval_instance').where({ module_id: moduleId, target_record_id: String(logicalId), macro_status: 1 }).first();
+    if (active) throw new BadRequestException('单据存在进行中的审批，请通过审批流程处理');
+  }
+
+  /** 只接受明确登记的人员，不把角色的代表人员推测为创建人。 */
+  async explicitCreatorId(code?: string | null): Promise<number | null> {
+    if (!code) return null;
+    const user = await this.configDb('sys_user').where({ code }).first();
+    return user?.id ?? null;
+  }
+
+  /** 区分缺少归属（允许首次提交认领）与单据/注册身份异常（不可认领）。 */
+  async getDocumentCreatorInfo(moduleId: string, logicalId: any): Promise<{ creator: string | null; claimable: boolean }> {
+    if (logicalId == null) return { creator: null, claimable: false };
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable || !this.isVersioned(meta)) return { creator: null, claimable: false };
+    if (!await this.knex(meta.mainTable.tableName).where({ logical_id: logicalId }).where('status', '<>', -99).first()) return { creator: null, claimable: false };
+    const row = await this.knex('document_creator').where({ root_table: meta.mainTable.tableName, logical_id: logicalId }).first();
+    if (row?.creator_user_id == null) return { creator: null, claimable: true };
+    const user = await this.configDb('sys_user').where({ id: row.creator_user_id }).first();
+    return { creator: user?.code ?? null, claimable: false };
+  }
+  async getDocumentCreator(moduleId: string, logicalId: any): Promise<string | null> {
+    return (await this.getDocumentCreatorInfo(moduleId, logicalId)).creator;
+  }
+
   /** 主表是否版本化 (含 logical_id + version 列) */
   isVersioned(meta: any): boolean {
+    if (typeof meta?.mainTable?.isVersioned === 'boolean') return meta.mainTable.isVersioned;
     const cols = (meta?.mainTable?.fields || []).map((f: any) => f.columnName);
     return cols.includes('logical_id') && cols.includes('version');
   }
 
   /** 版本化主表：按逻辑 id 解析物理版本行 (指定 version 或当前生效版本 status<>-99 的最新 version) */
-  private async resolveVersionRow(meta: any, logicalId: any, version?: number | null): Promise<any> {
+  private async resolveVersionRow(meta: any, logicalId: any, version?: number | null, db: Knex | Knex.Transaction = this.knex): Promise<any> {
     const t = meta.mainTable.tableName;
-    let q = this.knex(t).where('logical_id', logicalId);
+    let q = db(t).where('logical_id', logicalId);
     if (version !== undefined && version !== null) {
       q = q.where('version', version);
     } else {
@@ -435,7 +473,7 @@ export class EngineService {
   /**
    * 事务性一键级联保存记录（包含列级权限校验、一对多物理覆盖及多对多同步）
    */
-  async saveModuleRecord(moduleId: string, data: any, roleCode: string, auditOperator?: string) {
+  async saveModuleRecord(moduleId: string, data: any, roleCode: string, auditOperator?: string, externalTrx?: Knex.Transaction) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -450,6 +488,12 @@ export class EngineService {
     const mainData = data[meta.mainTable.tableName] || data;
     const isUpdate = mainData.id !== undefined && mainData.id !== null;
     const versioned = this.isVersioned(meta);
+    if (versioned && isUpdate) {
+      await this.assertNoPendingSync(moduleId, mainData.id);
+      if (!externalTrx) {
+        await this.assertNoActiveWorkflow(moduleId, mainData.id);
+      }
+    }
     // 版本化主表：logical_id/version/status 为系统/生命周期列，不允许直接保存
     const versionSystemCols = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
 
@@ -457,7 +501,7 @@ export class EngineService {
     let physicalId: any = mainData.id;
     let logicalId: any = mainData.id;
     if (versioned && isUpdate) {
-      const cur = await this.resolveVersionRow(meta, mainData.id);
+      const cur = await this.resolveVersionRow(meta, mainData.id, null, externalTrx ?? this.knex);
       if (!cur) {
         throw new NotFoundException(`单据不存在: ${mainData.id}`);
       }
@@ -468,18 +512,26 @@ export class EngineService {
       logicalId = cur.logical_id;
     }
 
-    // 审计：捕获变更前快照 (版本化；INSERT 前像为空)
-    let auditBefore: any = null;
-    if (versioned) {
-      auditBefore = isUpdate ? await this.changeLogService.snapshot(meta, physicalId) : { main: {}, subs: {}, junctions: {} };
-    }
-
-    const trx = await this.knex.transaction();
+    // 身份查询使用配置库，必须在业务事务之前完成，避免同连接重入。
+    const auditIdentity = versioned ? await this.changeLogService.resolveIdentity(auditOperator ?? roleCode) : null;
+    const creatorId = versioned && !isUpdate ? await this.explicitCreatorId(auditOperator ?? roleCode) : null;
+    const trx = externalTrx ?? await this.knex.transaction();
     try {
+      let auditBefore: any = null;
+      if (versioned) {
+        if (isUpdate) {
+          const current = await trx(meta.mainTable.tableName).where('logical_id', logicalId)
+            .where('status', '<>', -99).orderBy('version', 'desc').first();
+          if (!current || String(current.id) !== String(physicalId) || Number(current.status) !== 0) {
+            throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+          }
+          auditBefore = await this.changeLogService.snapshot(meta, physicalId, trx);
+        } else auditBefore = { main: {}, subs: {}, junctions: {} };
+      }
       const mainFieldsToSave: Record<string, any> = {};
       
       for (const field of meta.mainTable.fields) {
-        if (field.columnName === 'id') continue;
+        if (field.columnName === 'id' || field.columnName === 'logical_id') continue;
         if (versioned && versionSystemCols.includes(field.columnName)) continue;
         if (mainData[field.columnName] !== undefined) {
           const hasWrite = this.permissionsService.hasWritePermission(roleCode, meta.mainTable.tableName, field.columnName, permMap, isUpdate);
@@ -531,8 +583,13 @@ export class EngineService {
         const [insertedId] = await trx(meta.mainTable.tableName).insert(insertData);
         mainRecordId = insertedId;
         if (versioned) {
+          // 物理/逻辑 ID 复用会把已删除单据的审计归到新单据，宁可拒绝。
+          const reused = await trx('document_deleted_version').where('root_table', meta.mainTable.tableName)
+            .andWhere(q => q.where('root_id', insertedId).orWhere('logical_id', insertedId)).first();
+          if (reused) throw new BadRequestException('新行 ID 与已删除版本冲突，拒绝复用审计身份');
           await trx(meta.mainTable.tableName).where('id', insertedId).update({ logical_id: insertedId });
           logicalId = insertedId;
+          await trx('document_creator').insert({ root_table: meta.mainTable.tableName, logical_id: insertedId, creator_user_id: creatorId, creator_source: creatorId == null ? 'unknown' : 'actual' });
         }
       }
 
@@ -545,7 +602,7 @@ export class EngineService {
           for (const item of incomingItems) {
             const itemIsUpdate = item.id !== undefined && item.id !== null;
             for (const field of subTable.fields) {
-              if (field.columnName === 'id' || field.columnName === subTable.foreignKey) continue;
+              if (field.columnName === 'id' || field.columnName === 'logical_id' || field.columnName === subTable.foreignKey) continue;
               if (item[field.columnName] !== undefined) {
                 const hasWrite = this.permissionsService.hasWritePermission(roleCode, subTable.tableName, field.columnName, permMap, itemIsUpdate);
                 if (!hasWrite) {
@@ -560,8 +617,17 @@ export class EngineService {
           const existingItems = await trx(subTable.tableName).where(subTable.foreignKey, mainRecordId).select('id');
           const existingIds = existingItems.map(i => i.id);
 
-          const incomingIds = incomingItems.map(i => i.id).filter(Boolean);
-          const idsToDelete = existingIds.filter(id => !incomingIds.includes(id));
+          const incomingIds = incomingItems.map(i => i.id).filter((id: any) => id !== undefined && id !== null);
+          const existingSet = new Set(existingIds.map((id: any) => String(id)));
+          const seen = new Set<string>();
+          for (const id of incomingIds) {
+            const key = String(id);
+            if (!existingSet.has(key) || seen.has(key)) {
+              throw new BadRequestException(`明细 [${subTable.tableName}] 不属于当前单据或重复: ${id}`);
+            }
+            seen.add(key);
+          }
+          const idsToDelete = existingIds.filter(id => !seen.has(String(id)));
 
           if (idsToDelete.length > 0) {
             await trx(subTable.tableName).whereIn('id', idsToDelete).delete();
@@ -570,7 +636,7 @@ export class EngineService {
           for (const item of incomingItems) {
             const itemFields: Record<string, any> = {};
             subTable.fields.forEach(f => {
-              if (f.columnName === 'id') return;
+              if (f.columnName === 'id' || f.columnName === 'logical_id') return;
               if (f.columnName === subTable.foreignKey) {
                 itemFields[f.columnName] = mainRecordId;
               } else if (item[f.columnName] !== undefined) {
@@ -579,7 +645,7 @@ export class EngineService {
             });
 
             if (item.id) {
-              await trx(subTable.tableName).where('id', item.id).update(itemFields);
+              await trx(subTable.tableName).where('id', item.id).where(subTable.foreignKey, mainRecordId).update(itemFields);
             } else {
               await trx(subTable.tableName).insert(itemFields);
             }
@@ -615,33 +681,28 @@ export class EngineService {
           }
         }
 
-        await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).delete();
-
-        if (targetIds.length > 0) {
-          const junctionInserts = targetIds.map(tId => ({
-            [rel.leftFk]: mainRecordId,
-            [rel.rightFk]: tId
-          }));
-          await trx(rel.junctionTable).insert(junctionInserts);
-        }
+        // 保留未变化链接的物理行及逻辑身份，仅增删实际变化的链接。
+        const links = await trx(rel.junctionTable).where(rel.leftFk, mainRecordId);
+        const wanted = new Set(targetIds.map(String));
+        const present = new Set(links.map((link: any) => String(link[rel.rightFk])));
+        const removed = links.filter((link: any) => !wanted.has(String(link[rel.rightFk]))).map((link: any) => link.id);
+        if (removed.length) await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).whereIn('id', removed).delete();
+        const added = targetIds.filter((id: any) => !present.has(String(id)));
+        if (added.length) await trx(rel.junctionTable).insert(added.map(tId => ({ [rel.leftFk]: mainRecordId, [rel.rightFk]: tId })));
       }
 
-      await trx.commit();
-      // 审计：字段级变更日志 (直接保存 source=save)
+      // 数据和直接保存审计共享业务事务：日志失败则回滚业务变更。
       if (versioned) {
-        try {
-          const auditAfter = await this.changeLogService.snapshot(meta, mainRecordId);
-          await this.changeLogService.logDiff(meta, logicalId, auditBefore, auditAfter, mainRecordId, {
-            operatorCode: auditOperator ?? roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
-          });
-        } catch (e) {
-          console.warn(`[Audit] 直接保存变更日志写入失败 (不影响保存): ${(e as Error).message}`);
-        }
+        const auditAfter = await this.changeLogService.snapshot(meta, mainRecordId, trx);
+        await this.changeLogService.logDiff(meta, logicalId, auditBefore, auditAfter, mainRecordId, {
+          operatorCode: auditOperator ?? roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
+        }, trx, auditIdentity);
       }
+      if (!externalTrx) await trx.commit();
       // 版本化：对外返回逻辑 id (前端/审批继续用 id 字段，无感)
       return versioned ? logicalId : mainRecordId;
     } catch (e) {
-      await trx.rollback();
+      if (!externalTrx) await trx.rollback();
       throw e;
     }
   }
@@ -815,7 +876,7 @@ export class EngineService {
     return (v === null || v === undefined) ? '' : v;
   }
 
-  async deleteModuleRecord(moduleId: string, id: number | string, auditCtx?: { operatorCode?: string | null; source?: string; refId?: string | null; label?: string | null }) {
+  async deleteModuleRecord(moduleId: string, id: number | string, auditCtx?: { operatorCode?: string | null; source?: string; refId?: string | null; label?: string | null }, jobId?: string) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -824,44 +885,34 @@ export class EngineService {
       throw new BadRequestException(`模块主表未配置`);
     }
 
-    // 版本化：按逻辑 id 删除全部版本行及其明细/标签
+    // 删除时保留版本→物理根的最小墓碑；与删除日志和业务删除同事务。
     const versioned = this.isVersioned(meta);
-    let physicalIds: any[] = [id];
     if (versioned) {
-      const rows = await this.knex(meta.mainTable.tableName).where('logical_id', id).select('id');
-      physicalIds = rows.length > 0 ? rows.map((r: any) => r.id) : [-1];
+      await this.assertNoPendingSync(moduleId, id, jobId);
+      if (!jobId) await this.assertNoActiveWorkflow(moduleId, id);
     }
-
+    const auditIdentity = versioned ? await this.changeLogService.resolveIdentity(auditCtx?.operatorCode ?? null) : null;
     const trx = await this.knex.transaction();
     try {
-      for (const subTable of meta.subTables) {
-        await trx(subTable.tableName).whereIn(subTable.foreignKey, physicalIds).delete();
-      }
-
-      for (const rel of meta.relations) {
-        await trx(rel.junctionTable).whereIn(rel.leftFk, physicalIds).delete();
-      }
-
+      if (jobId && await trx('workflow_sync_effect').where('job_id', jobId).first()) { await trx.commit(); return true; }
+      const versions = versioned ? await trx(meta.mainTable.tableName).where('logical_id', id).select('id', 'version', 'status') : [];
+      if (versioned && !versions.length) throw new NotFoundException(`单据不存在: ${id}`);
+      const physicalIds: any[] = versioned ? versions.map((r: any) => r.id) : [id];
       if (versioned) {
-        await trx(meta.mainTable.tableName).where('logical_id', id).delete();
-      } else {
-        await trx(meta.mainTable.tableName).where('id', id).delete();
+        await trx('document_deleted_version').insert(versions.map((v: any) => ({
+          root_table: meta.mainTable.tableName, logical_id: id, version: v.version, root_id: v.id, status: v.status,
+        })));
+        await this.changeLogService.logDelete(meta, id, physicalIds, {
+          operatorCode: auditCtx?.operatorCode ?? null, source: auditCtx?.source ?? 'save',
+          refId: auditCtx?.refId ?? `DEL-${Date.now()}`, label: auditCtx?.label ?? '删除单据',
+        }, trx, auditIdentity);
       }
-
+      for (const subTable of meta.subTables) await trx(subTable.tableName).whereIn(subTable.foreignKey, physicalIds).delete();
+      for (const rel of meta.relations) await trx(rel.junctionTable).whereIn(rel.leftFk, physicalIds).delete();
+      if (versioned) await trx(meta.mainTable.tableName).where('logical_id', id).delete();
+      else await trx(meta.mainTable.tableName).where('id', id).delete();
+      if (jobId) await trx('workflow_sync_effect').insert({ job_id: jobId, result: JSON.stringify({ deleted: true }) });
       await trx.commit();
-      // 审计：单据删除 (每个物理版本行一条 deleted)
-      if (versioned) {
-        try {
-          await this.changeLogService.logDelete(meta, id, physicalIds.filter((p: any) => p !== -1), {
-            operatorCode: auditCtx?.operatorCode ?? null,
-            source: auditCtx?.source ?? 'save',
-            refId: auditCtx?.refId ?? `DEL-${Date.now()}`,
-            label: auditCtx?.label ?? '删除单据',
-          });
-        } catch (e) {
-          console.warn(`[Audit] 删除变更日志写入失败 (不影响删除): ${(e as Error).message}`);
-        }
-      }
       return true;
     } catch (e) {
       await trx.rollback();

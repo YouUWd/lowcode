@@ -59,7 +59,7 @@ export const fetchWorkflowDetail = async (businessNo) => {
       const node = data.nodes.find(n => n.id == t.nodeId);
       return { 
         ...t, 
-        nodeConfig: node ? { node_name: node.name, node_type: node.type, role_target: node.role } : { node_name: '未知' } 
+        nodeConfig: node ? { node_name: node.name, node_type: node.type, role_target: node.role } : { node_name: Number(t.nodeId) === 0 ? '等待提交（创建人）' : '未知' }
       };
     });
     
@@ -69,9 +69,9 @@ export const fetchWorkflowDetail = async (businessNo) => {
   }
 };
 
-export const submitWorkflowTask = async (businessNo, taskId, action, comment, userId) => {
+export const submitWorkflowTask = async (businessNo, taskId, action, comment, userId, targetNodeId) => {
   try {
-    await workflowApi.handleTask(businessNo, { taskId, action, comment, userId });
+    await workflowApi.handleTask(businessNo, { taskId, action, comment, userId, targetNodeId });
     await fetchWorkflowDetail(businessNo);
     return true;
   } catch (e) {

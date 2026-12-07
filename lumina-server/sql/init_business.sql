@@ -20,6 +20,7 @@
 -- 客户档案扩展表 (JOIN 参考表, 对 editor 只读)
 CREATE TABLE IF NOT EXISTS customer_profiles (
     id             INTEGER      PRIMARY KEY AUTOINCREMENT,
+    logical_id     INTEGER,
     name           VARCHAR(128) NOT NULL,
     level          VARCHAR(32)  DEFAULT 'REGULAR',
     contact_phone  VARCHAR(32)
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
 -- 订单主表 (MAIN, 版本化)
 --   logical_id : 单据逻辑 id (跨版本不变, 首版 = id)
 --   version    : 版本号 (从 1 递增)
---   status     : 单据生命周期 0 草稿 / (0,99) 审批步骤 / 99 审批完结 / -99 取消
+--   status     : 单据生命周期 0 等待提交 / (0,99) 审批步骤 / 99 审批完结 / -99 取消
 --                99 与 -99 即「归档」冻结禁改; 当前版本 = 同 logical_id 下 status<>-99 的最新 version
 --   子表 order_items / 中间表 order_tags 的 order_id 指向「版本专属物理 id」, 天然按版本分区
 CREATE TABLE IF NOT EXISTS orders (
@@ -43,6 +44,15 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at  DATETIME      DEFAULT CURRENT_TIMESTAMP,
     updated_at  DATETIME      DEFAULT CURRENT_TIMESTAMP
 );
+-- 单据创建人按逻辑单据记录，版本克隆不改变；无可靠人员时保留 NULL，不猜测。
+CREATE TABLE IF NOT EXISTS document_creator (
+    root_table TEXT NOT NULL,
+    logical_id INTEGER NOT NULL,
+    creator_user_id INTEGER,
+    creator_source TEXT NOT NULL DEFAULT 'actual',
+    PRIMARY KEY(root_table, logical_id)
+);
+
 -- 单据内版本号唯一 (同时保证「当前版本行」唯一)
 CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_logical_version ON orders(logical_id, version);
 -- 同一单据至多一个「审批在途」版本 (0 < status < 99)
@@ -58,7 +68,7 @@ CREATE TABLE IF NOT EXISTS data_change_log (
     id            INTEGER       PRIMARY KEY AUTOINCREMENT,           -- bigint PK AI
     module_code   VARCHAR(64)   NOT NULL DEFAULT '',                 -- 模块编码 (meta.id)
     root_table    VARCHAR(64)   NOT NULL DEFAULT '',                 -- 根实体表名
-    root_id       INTEGER       NOT NULL,                            -- 根实体逻辑 id (单据 logical_id)
+    root_id       INTEGER       NOT NULL,                            -- 根主表当前操作所属版本的物理 id
     table_name    VARCHAR(64)   NOT NULL,                            -- 变更发生的物理表
     record_id     INTEGER       NOT NULL,                            -- 该表物理行 id
     field_name    VARCHAR(128)  NOT NULL,                            -- 变更字段；删除行 → 'deleted'
@@ -76,6 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_root ON data_change_log(root_table, root_id, id);
 -- 订单明细从表 (SUB, 1:N)
 CREATE TABLE IF NOT EXISTS order_items (
     id           INTEGER       PRIMARY KEY AUTOINCREMENT,
+    logical_id   INTEGER,
     order_id     INTEGER       NOT NULL,
     product_name VARCHAR(128)  NOT NULL,
     qty          INTEGER       DEFAULT 1,
@@ -87,12 +98,14 @@ CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
 -- 标签表 (多对多关联右表)
 CREATE TABLE IF NOT EXISTS tags (
     id   INTEGER      PRIMARY KEY AUTOINCREMENT,
+    logical_id INTEGER,
     name VARCHAR(64)  NOT NULL UNIQUE
 );
 
 -- 订单-标签中间表 (N:M junction)
 CREATE TABLE IF NOT EXISTS order_tags (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    logical_id INTEGER,
     order_id INTEGER NOT NULL,
     tag_id   INTEGER NOT NULL,
     UNIQUE(order_id, tag_id)
@@ -113,7 +126,7 @@ INSERT INTO customer_profiles (name, level, contact_phone) VALUES
 -- 导入标签
 INSERT INTO tags (name) VALUES ('VIP'), ('加急'), ('退货'), ('特价'), ('赠品');
 
--- 导入订单主表 (amount 与明细行合计保持一致; 首版 logical_id = id, version = 1, status = 0 草稿)
+-- 导入订单主表 (amount 与明细行合计保持一致; 首版 logical_id = id, version = 1, status = 0 等待提交)
 INSERT INTO orders (id, logical_id, version, order_no, customer_id, amount, status, remark) VALUES
 (1, 1, 1, '20240101001', 1, 1500.00, 0, '首单客户'),
 (2, 2, 1, '20240101002', 2, 3200.50, 0, '加急'),
@@ -135,6 +148,9 @@ INSERT INTO order_tags (id, order_id, tag_id) VALUES
 (1, 1, 1), (2, 1, 4),   -- 订单1: VIP, 特价
 (3, 2, 2),              -- 订单2: 加急
 (4, 3, 3), (5, 3, 5);   -- 订单3: 退货, 赠品
+
+-- 演示种子由注册表人员 1 创建。
+INSERT INTO document_creator(root_table, logical_id, creator_user_id) VALUES ('orders', 1, 1), ('orders', 2, 1), ('orders', 3, 1);
 
 -- 导入种子单据的初始创建审计日志 (与正常 API 新建单据一致：逐字段记录初始值，使后续编辑回放原值正确显示「修改」)
 INSERT INTO data_change_log (module_code, root_table, root_id, table_name, record_id, field_name, new_value, operator_id, mock_user_id, role_id, source, ref_id, label, op_time) VALUES

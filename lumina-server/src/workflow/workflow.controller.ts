@@ -5,6 +5,21 @@ import { WorkflowService, WorkflowStartPayload, WorkflowTaskPayload, WorkflowPro
 export class WorkflowController {
   constructor(private readonly workflowService: WorkflowService) {}
 
+  @Get('sync-record/:moduleId/:recordId')
+  async getRecordSyncState(@Param('moduleId') moduleId: string, @Param('recordId') recordId: string, @Query('userId') userId?: string) {
+    return this.workflowService.getRecordSyncState(moduleId, recordId, userId);
+  }
+
+  @Get('sync/:businessNo')
+  async getSyncState(@Param('businessNo') businessNo: string) {
+    return this.workflowService.getSyncState(businessNo);
+  }
+
+  @Post('sync/:businessNo/retry')
+  async retrySync(@Param('businessNo') businessNo: string, @Headers('x-role') role?: string) {
+    return this.workflowService.retrySync(businessNo, role);
+  }
+
   @Post('start')
   async startProcess(@Body() dto: WorkflowStartPayload) {
     return this.workflowService.startProcess(dto);
@@ -16,6 +31,11 @@ export class WorkflowController {
     @Body() dto: WorkflowTaskPayload,
   ) {
     return this.workflowService.handleTask(businessNo, dto);
+  }
+
+  @Post('resubmit/:businessNo')
+  async resubmit(@Param('businessNo') businessNo: string, @Body() dto: { taskId: number; userId: string; operator?: string; comment?: string }) {
+    return this.workflowService.resubmit(businessNo, dto);
   }
 
   /** 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点) */

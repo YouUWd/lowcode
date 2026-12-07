@@ -30,9 +30,10 @@
             >{{ t.label }}</button>
           </div>
           <div class="flex-1 overflow-y-auto p-5">
-            <AuditLog v-if="activeTab === 'ledger'" :moduleId="moduleId" :recordId="recordId" :role="role" />
-            <ApprovalNodeLog v-else-if="activeTab === 'node'" :moduleId="moduleId" :recordId="recordId" :role="role" />
-            <NodeChangeSummary v-else :moduleId="moduleId" :recordId="recordId" :role="role" />
+            <div v-if="unresolvedCount" class="mb-3 p-2 rounded-lg bg-amber-50 text-amber-800 text-xs">有 {{ unresolvedCount }} 条历史日志无法确定所属版本，已保留但未显示，请核查后处理。</div>
+            <AuditLog v-if="activeTab === 'ledger'" :moduleId="moduleId" :recordId="recordId" :version="version" :role="role" />
+            <ApprovalNodeLog v-else-if="activeTab === 'node'" :moduleId="moduleId" :recordId="recordId" :version="version" :role="role" />
+            <NodeChangeSummary v-else :moduleId="moduleId" :recordId="recordId" :version="version" :role="role" />
           </div>
         </div>
       </div>
@@ -41,7 +42,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
+import { auditApi } from '../../api/audit';
 import { ScrollText, X } from 'lucide-vue-next';
 import AuditLog from './AuditLog.vue';
 import ApprovalNodeLog from './ApprovalNodeLog.vue';
@@ -51,6 +53,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   moduleId: { type: String, required: true },
   recordId: { type: [String, Number], default: null },
+  version: { type: [String, Number], default: null },
   role: { type: String, default: 'viewer' },
   docTitle: { type: String, default: '' },
   docNumber: { type: String, default: '' },
@@ -66,6 +69,17 @@ const tabs = [
   { key: 'nodechange', label: '审批日志' },
 ];
 const activeTab = ref('ledger');
+const unresolvedCount = ref(0);
+let requestGeneration = 0;
+watch(() => [props.modelValue, props.moduleId, props.recordId], async () => {
+  const generation = ++requestGeneration;
+  unresolvedCount.value = 0;
+  if (!props.modelValue || !props.moduleId || props.recordId == null) return;
+  try {
+    const result = await auditApi.getUnresolvedCount(props.moduleId, props.recordId);
+    if (generation === requestGeneration) unresolvedCount.value = Number(result?.count || 0);
+  } catch (e) { if (generation === requestGeneration) console.warn('[DocumentLogDrawer] 历史日志检查失败:', e); }
+}, { immediate: true });
 </script>
 
 <style scoped>

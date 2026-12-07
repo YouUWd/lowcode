@@ -303,7 +303,7 @@ const startProcess = async () => {
       actionType: startForm.actionType,
       reason: startForm.reason || '业务数据变更申请',
       payload,
-      submitterId: operator.value
+      submitterId: appState.currentUser
     });
     startForm.reason = '';
     await loadAll();

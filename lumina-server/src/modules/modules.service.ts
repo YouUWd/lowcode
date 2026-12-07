@@ -1,12 +1,19 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { Knex } from 'knex';
+import { DatabaseService } from '../database/database.service';
+import { BadRequestException } from '@nestjs/common';
 
 export type RelationType = '1:1' | '1:N' | 'N:1';
 
 @Injectable()
 export class ModulesService {
-  constructor(@Inject('CONFIG_DB') private readonly knex: Knex) {
+  constructor(@Inject('CONFIG_DB') private readonly knex: Knex, private readonly databaseService: DatabaseService) {
     console.log('[模块服务] 服务已创建 (基于全新 ER 元数据)');
+  }
+
+  private async prepareBusinessTables(ids: number[]) {
+    try { await this.databaseService.ensureBusinessLogicalIds(ids); }
+    catch (error) { throw new BadRequestException(error instanceof Error ? error.message : '业务表逻辑身份升级失败'); }
   }
 
   /**
@@ -62,6 +69,13 @@ export class ModulesService {
 
 
 
+    if (moduleTables.length > 0) {
+      const sourceIds = [...new Set(moduleTables.map((t: any) => t.datasource_id))];
+      const sources = await this.knex('datasource_meta').whereIn('id', sourceIds);
+      if (sources.length !== sourceIds.length || sources.some((s: any) => s.schema_name !== 'business.db')) {
+        throw new BadRequestException('该模块包含当前引擎不支持的数据源，不能使用本地业务库代查');
+      }
+    }
     if (moduleTables.length === 0) {
       return {
         id: dbModule.id,
@@ -122,6 +136,7 @@ export class ModulesService {
     const mainTable = {
       id: mainTableMeta.id,
       tableName: mainTableMeta.table_name,
+      isVersioned: Number(mainTableMeta.is_versioned) === 1,
       tableNameLabel: mainTableMeta.display_name || mainTableMeta.table_name,
       queryType: 'MAIN',
       joinType: null,
@@ -276,6 +291,9 @@ export class ModulesService {
   }
 
   async addModule(moduleData: any): Promise<void> {
+    const tableMeta = moduleData.entity ? await this.knex('table_meta').where('table_name', moduleData.entity).first() : null;
+    if (moduleData.entity && !tableMeta) throw new BadRequestException('未找到物理表');
+    if (tableMeta) await this.prepareBusinessTables([Number(tableMeta.id)]);
     await this.knex('module_meta').insert({
       id: moduleData.id,
       name: moduleData.name,
@@ -284,7 +302,6 @@ export class ModulesService {
     
     // 如果传了 entity，自动作为主表
     if (moduleData.entity) {
-      const tableMeta = await this.knex('table_meta').where('table_name', moduleData.entity).first();
       if (tableMeta) {
         await this.knex('module_table_meta').insert({
           module_id: moduleData.id,
@@ -314,6 +331,7 @@ export class ModulesService {
     // entityData.name 即为物理表名
     const tableMeta = await this.knex('table_meta').where('table_name', entityData.name).first();
     if (!tableMeta) throw new Error('未找到物理表');
+    await this.prepareBusinessTables([Number(tableMeta.id)]);
 
     // 查找最大 sort_order
     const current = await this.knex('module_table_meta')
@@ -331,6 +349,11 @@ export class ModulesService {
   }
 
   async syncModuleEntities(moduleId: string, entityNames: string[]): Promise<void> {
+    if (entityNames?.length) {
+      const tables = await this.knex('table_meta').whereIn('table_name', entityNames);
+      if (entityNames.some(name => !tables.some(t => t.table_name === name))) throw new BadRequestException('未找到物理表');
+      await this.prepareBusinessTables(tables.map(t => Number(t.id)));
+    }
     const trx = await this.knex.transaction();
     try {
       // 1. 删除所有关联表（保留主表，即 sort_order = 1 的记录）

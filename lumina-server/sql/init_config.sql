@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS table_meta (
     table_name     VARCHAR(64)  NOT NULL,
     display_name   VARCHAR(128),
     primary_column VARCHAR(64),
+    is_versioned   INTEGER NOT NULL DEFAULT 0,
     created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(datasource_id, table_name),
@@ -152,6 +153,7 @@ INSERT INTO table_meta (id, datasource_id, table_name, display_name, primary_col
 (3, 1, 'customer_profiles', '客户扩展表', 'id'),
 (4, 1, 'tags',              '标签表',     'id'),
 (5, 1, 'order_tags',        '订单标签表', 'id');
+UPDATE table_meta SET is_versioned = 1 WHERE table_name = 'orders' AND datasource_id = 1;
 
 -- 绑定模块表 (sort_order=1 为主表)
 INSERT INTO module_table_meta (module_id, table_meta_id, sort_order) VALUES
@@ -324,6 +326,20 @@ CREATE TABLE IF NOT EXISTS sys_approval_chain_config (
     is_jump BOOLEAN DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 新流程按实例保存审批链配置，供后续配置变动后可靠回看；不回填旧实例。
+CREATE TABLE IF NOT EXISTS workflow_chain_snapshot (
+    business_no TEXT PRIMARY KEY,
+    nodes TEXT NOT NULL
+);
+
+-- 每次首次提交/重新提交保存不可覆盖的审批规则快照，关联产生该轮的审批日志。
+CREATE TABLE IF NOT EXISTS workflow_chain_round (
+    business_no TEXT NOT NULL,
+    start_log_id INTEGER NOT NULL,
+    nodes TEXT NOT NULL,
+    PRIMARY KEY (business_no, start_log_id)
 );
 
 -- 2. 统一流程实例表 (承载所有业务的草稿与宏观状态)

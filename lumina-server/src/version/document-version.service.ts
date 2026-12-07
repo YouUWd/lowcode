@@ -1,4 +1,4 @@
-import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Knex } from 'knex';
 import { EngineService } from '../engine/engine.service';
 import { ModulesService } from '../modules/modules.service';
@@ -65,6 +65,16 @@ export class DocumentVersionService {
   //  版本行操作 (业务库)
   // ============================================================
 
+  private async completedEffect(jobId?: string, db: Knex | Knex.Transaction = this.businessDb): Promise<any | null> {
+    if (!jobId) return null;
+    const row = await db('workflow_sync_effect').where('job_id', jobId).first();
+    return row ? JSON.parse(row.result) : null;
+  }
+
+  private async saveEffect(jobId: string | undefined, result: any, trx: Knex.Transaction) {
+    if (jobId) await trx('workflow_sync_effect').insert({ job_id: jobId, result: JSON.stringify(result) });
+  }
+
   /** 当前生效版本行 (status<>-99 的最新 version) */
   private async currentRow(meta: any, logicalId: any): Promise<any> {
     return this.businessDb(meta.mainTable.tableName)
@@ -97,7 +107,7 @@ export class DocumentVersionService {
 
   /** 复制一个版本行 (主表业务字段 + 明细 + 标签) 到新版本物理 id。db 为调用方事务，保证原子。 */
   private async copyVersionRow(meta: any, srcPhysicalId: any, opts: {
-    logicalId: any; version: number; status: number; mainOverrides?: Record<string, any>;
+    logicalId: any; version: number; status: number; mainOverrides?: Record<string, any>; childIds?: Map<string, Map<string, any>>;
   }, db: Knex | Knex.Transaction): Promise<number> {
     const t = meta.mainTable.tableName;
     const src = await db(t).where('id', srcPhysicalId).first();
@@ -116,25 +126,81 @@ export class DocumentVersionService {
       updated_at: db.fn.now(),
     });
 
+    const reused = await db('document_deleted_version').where({ root_table: t, root_id: newId }).first();
+    if (reused) throw new BadRequestException('新版本物理 ID 与已删除版本冲突，拒绝复用审计身份');
+
     for (const sub of meta.subTables) {
       if (junctionTables.has(sub.tableName)) continue;
       const children = await db(sub.tableName).where(sub.foreignKey, srcPhysicalId);
       for (const child of children) {
-        const row: Record<string, any> = { [sub.foreignKey]: newId };
+        const row: Record<string, any> = { [sub.foreignKey]: newId, logical_id: child.logical_id };
         for (const f of sub.fields) {
-          if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
+          if (f.columnName === 'id' || f.columnName === 'logical_id' || f.columnName === sub.foreignKey) continue;
           if (child[f.columnName] !== undefined) row[f.columnName] = child[f.columnName];
         }
-        await db(sub.tableName).insert(row);
+        const [childId] = await db(sub.tableName).insert(row);
+        if (opts.childIds) {
+          if (!opts.childIds.has(sub.tableName)) opts.childIds.set(sub.tableName, new Map());
+          opts.childIds.get(sub.tableName)!.set(String(child.id), childId);
+        }
       }
     }
     for (const rel of meta.relations) {
       const links = await db(rel.junctionTable).where(rel.leftFk, srcPhysicalId);
       for (const link of links) {
-        await db(rel.junctionTable).insert({ [rel.leftFk]: newId, [rel.rightFk]: link[rel.rightFk] });
+        await db(rel.junctionTable).insert({ [rel.leftFk]: newId, [rel.rightFk]: link[rel.rightFk], logical_id: link.logical_id });
       }
     }
     return newId;
+  }
+
+  /** 映射来源明细到刚克隆的明细；禁止跨版本或其他单据的 ID。 */
+  private translateClonedChildren(meta: any, src: any, mapping: Map<string, Map<string, any>>) {
+    const out = { ...src };
+    for (const sub of meta.subTables) {
+      if (!Array.isArray(src[sub.tableName])) continue;
+      const ids = mapping.get(sub.tableName) || new Map();
+      out[sub.tableName] = src[sub.tableName].map((item: any) => {
+        if (item.id === undefined || item.id === null) return { ...item };
+        const newId = ids.get(String(item.id));
+        if (newId === undefined) throw new BadRequestException(`明细 [${sub.tableName}] 不属于来源版本: ${item.id}`);
+        return { ...item, id: newId };
+      });
+    }
+    return out;
+  }
+
+  /** clone 后按实际映射对齐快照，不按内容或排序猜测。 */
+  private alignCloneSnapshot(before: any, mapping: Map<string, Map<string, any>>) {
+    const subs: Record<string, any[]> = {};
+    for (const [table, rows] of Object.entries(before.subs || {})) {
+      const ids = mapping.get(table);
+      subs[table] = (rows as any[]).map(row => ({ ...row, id: ids?.get(String(row.id)) ?? row.id }));
+    }
+    return { ...before, subs };
+  }
+
+  /** 新版本独立展示需要只读比较基线；快照不作为审计事件展示。 */
+  private async saveVersionBaseline(meta: any, before: any, physicalId: any, db: Knex | Knex.Transaction) {
+    const subs: Record<string, any[]> = {};
+    const junctions: Record<string, any[]> = {};
+    const junctionTables = new Set(meta.relations.map((r: any) => r.junctionTable));
+    for (const sub of meta.subTables) {
+      if (junctionTables.has(sub.tableName)) continue;
+      const current = await db(sub.tableName).where(sub.foreignKey, physicalId);
+      const byLogical = new Map(current.map((row: any) => [String(row.logical_id ?? row.id), row.id]));
+      subs[sub.tableName] = (before?.subs?.[sub.tableName] || []).map((row: any) => ({
+        ...row, id: byLogical.get(String(row.logical_id ?? row.id)) ?? row.id,
+      }));
+    }
+    for (const rel of meta.relations) {
+      const current = await db(rel.junctionTable).where(rel.leftFk, physicalId);
+      const byTarget = new Map(current.map((row: any) => [String(row[rel.rightFk]), row.id]));
+      junctions[rel.junctionTable] = (before?.junctions?.[rel.junctionTable] || []).map((row: any) => ({
+        ...row, id: byTarget.get(String(row[rel.rightFk])) ?? row.id,
+      }));
+    }
+    await db('document_version_baseline').insert({ root_table: meta.mainTable.tableName, root_id: physicalId, snapshot: JSON.stringify({ main: before?.main || {}, subs, junctions }) });
   }
 
   /** 将提案 payload 的主表业务字段 (+ 可选明细/标签) 应用到指定物理行。db 为调用方事务。 */
@@ -151,21 +217,23 @@ export class DocumentVersionService {
       if (junctionTables.has(sub.tableName)) continue;
       if (main[sub.tableName] === undefined) continue;
       const incoming = main[sub.tableName] || [];
-      // 按行 id 原地更新 (而非删全部+重插)，保留行身份，使审计 diff 记为「修改」而非「删除+新增」。
-      // 仅更新确属本物理父行的 id；新版本行 (无既有子行) 或携带旧版本 id 的项一律按新增插入，避免误改其他版本。
+      // 所有携带 ID 的行必须属于本父行，复制时调用方已转换来源 ID。
       const existing = await db(sub.tableName).where(sub.foreignKey, physicalId).select('id');
-      const existingIds = new Set(existing.map((r: any) => r.id));
-      const incomingIds = incoming.map((i: any) => i.id).filter((v: any) => v != null);
-      const toDelete = [...existingIds].filter((id) => !incomingIds.includes(id));
-      if (toDelete.length > 0) await db(sub.tableName).whereIn('id', toDelete).delete();
+      const existingIds = new Set(existing.map((r: any) => String(r.id)));
+      const incomingIds = incoming.map((i: any) => i.id).filter((v: any) => v != null).map(String);
+      if (new Set(incomingIds).size !== incomingIds.length || incomingIds.some((id: string) => !existingIds.has(id))) {
+        throw new BadRequestException(`明细 [${sub.tableName}] 不属于当前单据或重复`);
+      }
+      const toDelete = existing.filter((row: any) => !incomingIds.includes(String(row.id))).map((row: any) => row.id);
+      if (toDelete.length > 0) await db(sub.tableName).where(sub.foreignKey, physicalId).whereIn('id', toDelete).delete();
       for (const item of incoming) {
         const row: Record<string, any> = { [sub.foreignKey]: physicalId };
         for (const f of sub.fields) {
-          if (f.columnName === 'id' || f.columnName === sub.foreignKey) continue;
+          if (f.columnName === 'id' || f.columnName === 'logical_id' || f.columnName === sub.foreignKey) continue;
           if (item[f.columnName] !== undefined) row[f.columnName] = item[f.columnName];
         }
-        if (item.id != null && existingIds.has(item.id)) {
-          await db(sub.tableName).where('id', item.id).update(row);
+        if (item.id != null && existingIds.has(String(item.id))) {
+          await db(sub.tableName).where('id', item.id).where(sub.foreignKey, physicalId).update(row);
         } else {
           await db(sub.tableName).insert(row);
         }
@@ -173,30 +241,30 @@ export class DocumentVersionService {
     }
     for (const rel of meta.relations) {
       if (main[rel.rightTable] === undefined) continue;
-      await db(rel.junctionTable).where(rel.leftFk, physicalId).delete();
       const ids = [...new Set((main[rel.rightTable] || []).map((r: any) => r.id).filter((v: any) => v != null))];
-      for (const tid of ids) {
+      const links = await db(rel.junctionTable).where(rel.leftFk, physicalId);
+      const wanted = new Set(ids.map(String));
+      const present = new Set(links.map((link: any) => String(link[rel.rightFk])));
+      const removed = links.filter((link: any) => !wanted.has(String(link[rel.rightFk]))).map((link: any) => link.id);
+      if (removed.length) await db(rel.junctionTable).where(rel.leftFk, physicalId).whereIn('id', removed).delete();
+      for (const tid of ids) if (!present.has(String(tid))) {
         await db(rel.junctionTable).insert({ [rel.leftFk]: physicalId, [rel.rightFk]: tid });
       }
     }
   }
 
-  /** 审计：前后快照 diff + status 变迁写入 data_change_log (失败不影响版本操作) */
-  private async auditChange(meta: any, rootId: any, before: any, afterPhysicalId: any, newStatus: number, ctx: any) {
-    try {
-      const after = await this.changeLog.snapshot(meta, afterPhysicalId);
-      await this.changeLog.logDiff(meta, rootId, before, after, afterPhysicalId, ctx);
-      await this.changeLog.logStatus(meta, rootId, afterPhysicalId, newStatus, ctx);
-    } catch (e) {
-      console.warn(`[Audit] 变更日志写入失败 (不影响版本操作): ${(e as Error).message}`);
-    }
+  /** 审计在调用方业务事务内写入，失败回滚业务操作。 */
+  private async auditChange(meta: any, rootId: any, before: any, afterPhysicalId: any, newStatus: number, ctx: any, trx: Knex.Transaction, identity: any) {
+    const after = await this.changeLog.snapshot(meta, afterPhysicalId, trx);
+    await this.changeLog.logDiff(meta, rootId, before, after, afterPhysicalId, ctx, trx, identity);
+    await this.changeLog.logStatus(meta, rootId, afterPhysicalId, newStatus, ctx, trx, identity);
   }
 
   /** 审批动作上下文 (取最近一条审批日志：操作人/节点名/通过或驳回) */
   private async approvalCtx(businessNo: string): Promise<any> {
     const last = await this.configDb('sys_approval_log').where({ business_no: businessNo }).orderBy('id', 'desc').first();
     const action = last?.action_type;
-    const suffix = action === 'pass' ? '通过' : action === 'reject' ? '驳回' : (action || '');
+    const suffix = action === 'pass' ? '通过' : action === 'reject' ? '驳回' : action === 'resubmit' ? '重新提交' : (action || '');
     const label = last?.node_name ? `${last.node_name}-${suffix}` : '审批';
     return { operatorCode: last?.operator, source: 'approval', refId: last ? String(last.id) : businessNo, label };
   }
@@ -211,62 +279,95 @@ export class DocumentVersionService {
    * - UPDATE 归档(99/-99)：复制当前 + 提案生成新版本行 (version=max+1)，老行归档为历史。
    * - INSERT：按提案创建首版 (version=1)，回填实例 target_record_id。
    */
-  async beginChange(businessNo: string, initialStatus: number): Promise<any> {
+  async beginChange(businessNo: string, initialStatus: number, jobId?: string): Promise<any> {
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance) return null;
+    if (!instance) throw new NotFoundException('流程不存在');
     const meta = await this.getMeta(instance.module_id);
     if (!this.engineService.isVersioned(meta)) return null;
     const payload = safeJsonParse(instance.payload, {});
     const t = meta.mainTable.tableName;
     const mainPayload = payload?.[t] || payload || {};
     const submitCtx = { operatorCode: instance.submitter_id, source: 'submit', refId: businessNo, label: '提交变更审批' };
+    const identity = await this.changeLog.resolveIdentity(submitCtx.operatorCode);
+    const creatorId = await this.engineService.explicitCreatorId(instance.submitter_id);
+    if (creatorId == null) throw new BadRequestException('提交人员未登记，无法确认单据创建人');
+    const completed = await this.completedEffect(jobId);
+    if (completed) {
+      if (instance.action_type === 'INSERT') await this.configDb('sys_approval_instance').where({ business_no: businessNo }).update({ target_record_id: String(completed.logicalId) });
+      return completed;
+    }
 
     try {
       if (instance.action_type === 'INSERT') {
         let newId: any;
         await this.businessDb.transaction(async (trx) => {
+          const previous = await this.completedEffect(jobId, trx);
+          if (previous) { newId = previous.physicalId; return; }
           const fields = this.mainBusinessFields(meta, mainPayload);
           [newId] = await trx(t).insert({
             ...fields, logical_id: 0, version: 1, status: initialStatus,
             created_at: trx.fn.now(), updated_at: trx.fn.now(),
           });
+          const reused = await trx('document_deleted_version').where('root_table', t)
+            .andWhere(q => q.where('root_id', newId).orWhere('logical_id', newId)).first();
+          if (reused) throw new BadRequestException('新行 ID 与已删除版本冲突，拒绝复用审计身份');
           await trx(t).where('id', newId).update({ logical_id: newId });
+          await trx('document_creator').insert({ root_table: t, logical_id: newId, creator_user_id: creatorId, creator_source: 'actual' });
           await this.applyProposal(meta, newId, payload, trx);
+          await this.auditChange(meta, newId, { main: {}, subs: {}, junctions: {} }, newId, initialStatus, submitCtx, trx, identity);
+          await this.saveEffect(jobId, { logicalId: newId, physicalId: newId, version: 1 }, trx);
         });
         await this.configDb('sys_approval_instance').where({ business_no: businessNo })
           .update({ target_record_id: String(newId) });
-        await this.auditChange(meta, newId, { main: {}, subs: {}, junctions: {} }, newId, initialStatus, submitCtx);
         console.log(`[Version] ${t} 新建单据 #${newId} 进入审批 (status=${initialStatus})`);
         return { logicalId: newId, physicalId: newId, version: 1 };
       }
 
       const logicalId = instance.target_record_id;
-      if (!logicalId) return null;
+      if (!logicalId) throw new BadRequestException('流程缺少目标单据');
       const cur = await this.currentRow(meta, logicalId);
       if (!cur) throw new NotFoundException(`单据不存在: ${logicalId}`);
-      const before = await this.changeLog.snapshot(meta, cur.id);
+      if (Number(cur.status) > 0 && Number(cur.status) < STATUS_FINALIZED) throw new BadRequestException('单据审批在途，请勿重复提交');
 
       if (Number(cur.status) === 0) {
         // 草稿：原地应用提案并进入审批 (不产生新版本)
         await this.businessDb.transaction(async (trx) => {
+          if (await this.completedEffect(jobId, trx)) return;
+          await this.claimOrVerifyCreator(trx, t, logicalId, creatorId);
+          const latest = await trx(t).where('logical_id', logicalId).where('status', '<>', STATUS_CANCELLED).orderBy('version', 'desc').first();
+          if (!latest || String(latest.id) !== String(cur.id) || Number(latest.status) !== 0) throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+          const before = await this.changeLog.snapshot(meta, cur.id, trx);
           await this.applyProposal(meta, cur.id, payload, trx);
           await trx(t).where('id', cur.id).update({ status: initialStatus, updated_at: trx.fn.now() });
+          await this.auditChange(meta, logicalId, before, cur.id, initialStatus, submitCtx, trx, identity);
+          await this.saveEffect(jobId, { logicalId, physicalId: cur.id, version: cur.version }, trx);
         });
-        await this.auditChange(meta, logicalId, before, cur.id, initialStatus, submitCtx);
         console.log(`[Version] ${t}#${logicalId} 草稿 v${cur.version} 进入审批 (status=${initialStatus})`);
         return { logicalId, physicalId: cur.id, version: cur.version };
       }
 
       // 归档 (99/-99)：复制当前 + 提案 → 新版本行，老行归档为历史
-      const nextVer = (await this.maxVersion(meta, logicalId)) + 1;
+      let nextVer = 0;
       let newId: any;
+      const childIds = new Map<string, Map<string, any>>();
       await this.businessDb.transaction(async (trx) => {
+        const previous = await this.completedEffect(jobId, trx);
+        if (previous) { newId = previous.physicalId; nextVer = previous.version; return; }
+        await this.claimOrVerifyCreator(trx, t, logicalId, creatorId);
+        const latest = await trx(t).where('logical_id', logicalId).where('status', '<>', STATUS_CANCELLED).orderBy('version', 'desc').first();
+        if (!latest || String(latest.id) !== String(cur.id) || Number(latest.status) !== Number(cur.status)) throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+        const before = await this.changeLog.snapshot(meta, cur.id, trx);
+        const max = await trx(t).where('logical_id', logicalId).max({ m: 'version' }).first();
+        nextVer = Number(max?.m ?? 0) + 1;
         newId = await this.copyVersionRow(meta, cur.id, {
-          logicalId, version: nextVer, status: initialStatus, mainOverrides: mainPayload,
+          logicalId, version: nextVer, status: initialStatus, mainOverrides: mainPayload, childIds,
         }, trx);
-        await this.applyProposal(meta, newId, payload, trx);
+        await this.saveVersionBaseline(meta, before, newId, trx);
+        const translated = this.translateClonedChildren(meta, mainPayload, childIds);
+        await this.applyProposal(meta, newId, payload?.[t] ? { ...payload, [t]: translated } : translated, trx);
+        await this.auditChange(meta, logicalId, this.alignCloneSnapshot(before, childIds), newId, initialStatus, submitCtx, trx, identity);
+        await this.saveEffect(jobId, { logicalId, physicalId: newId, version: nextVer }, trx);
       });
-      await this.auditChange(meta, logicalId, before, newId, initialStatus, submitCtx);
       console.log(`[Version] ${t}#${logicalId} 归档后变更 → 新版本 v${nextVer} 进入审批 (status=${initialStatus})`);
       return { logicalId, physicalId: newId, version: nextVer };
     } catch (e) {
@@ -275,12 +376,24 @@ export class DocumentVersionService {
     }
   }
 
+  /** 首次提交的虚拟创建人和业务变更同事务落库；已登记的创建人不可被覆盖。 */
+  private async claimOrVerifyCreator(trx: Knex.Transaction, rootTable: string, logicalId: any, creatorId: number) {
+    await trx('document_creator').insert({ root_table: rootTable, logical_id: logicalId, creator_user_id: creatorId, creator_source: 'virtual_claim' })
+      .onConflict(['root_table', 'logical_id']).ignore();
+    await trx('document_creator').where({ root_table: rootTable, logical_id: logicalId }).whereNull('creator_user_id')
+      .update({ creator_user_id: creatorId, creator_source: 'virtual_claim' });
+    const owner = await trx('document_creator').where({ root_table: rootTable, logical_id: logicalId }).first();
+    if (!owner || Number(owner.creator_user_id) !== Number(creatorId)) throw new ForbiddenException('仅单据创建人可以提交');
+  }
+
   /**
    * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途提案 → 应用到工作版本行 (主表+明细+标签)，
    * 字段级审计 (source=approval、label=节点名-编辑)。**不推进节点、不改 status**，编辑后的值待下一节点确认。
    * 调用方 (WorkflowService) 已完成「当前节点指派对象」鉴权，并随后合并更新实例 payload。
    */
-  async applyInFlightEdit(businessNo: string, payload: any, ctx: { operatorCode: string; label: string; refId: string }): Promise<any> {
+  async applyInFlightEdit(businessNo: string, payload: any, ctx: { operatorCode: string; label: string; refId: string }, jobId?: string): Promise<any> {
+    const completed = await this.completedEffect(jobId);
+    if (completed) return completed;
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
     if (!instance) throw new NotFoundException(`流程实例不存在: ${businessNo}`);
     const meta = await this.getMeta(instance.module_id);
@@ -290,79 +403,90 @@ export class DocumentVersionService {
     const work = await this.workingRow(meta, logicalId);
     if (!work) throw new NotFoundException(`工作版本行不存在: ${logicalId}`);
     const st = Number(work.status);
-    if (!(st > 0 && st < STATUS_FINALIZED)) throw new BadRequestException('单据不在审批在途状态，无法编辑');
+    if (!(st >= 0 && st < STATUS_FINALIZED)) throw new BadRequestException('单据不在审批在途状态，无法编辑');
 
-    const before = await this.changeLog.snapshot(meta, work.id);
+    const identity = await this.changeLog.resolveIdentity(ctx.operatorCode);
     await this.businessDb.transaction(async (trx) => {
+      if (await this.completedEffect(jobId, trx)) return;
+      const latest = await trx(meta.mainTable.tableName).where('logical_id', logicalId).orderBy('version', 'desc').first();
+      if (!latest || String(latest.id) !== String(work.id) || Number(latest.status) !== st) throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+      const before = await this.changeLog.snapshot(meta, work.id, trx);
       await this.applyProposal(meta, work.id, payload, trx);
-    });
-    // 仅记录字段级 diff (status 未变，不写 status 日志)
-    try {
-      const after = await this.changeLog.snapshot(meta, work.id);
+      const after = await this.changeLog.snapshot(meta, work.id, trx);
       await this.changeLog.logDiff(meta, logicalId, before, after, work.id, {
         operatorCode: ctx.operatorCode, source: 'approval', refId: ctx.refId, label: ctx.label,
-      });
-    } catch (e) { console.warn(`[Audit] 审批中编辑日志写入失败 (不影响编辑): ${(e as Error).message}`); }
+      }, trx, identity);
+      await this.saveEffect(jobId, { logicalId, physicalId: work.id, version: work.version, status: st }, trx);
+    });
     console.log(`[Version] ${meta.mainTable.tableName}#${logicalId} 审批中编辑 v${work.version} (status=${st} 不变)`);
     return { logicalId, physicalId: work.id, version: work.version, status: st };
   }
 
+  private async updateStatusWithAudit(meta: any, logicalId: any, work: any, status: number, ctx: any, jobId?: string) {
+    const identity = await this.changeLog.resolveIdentity(ctx.operatorCode);
+    await this.businessDb.transaction(async trx => {
+      if (await this.completedEffect(jobId, trx)) return;
+      const latest = await trx(meta.mainTable.tableName).where('logical_id', logicalId).orderBy('version', 'desc').first();
+      if (!latest || String(latest.id) !== String(work.id) || Number(latest.status) !== Number(work.status)) throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+      await trx(meta.mainTable.tableName).where('id', work.id).update({ status, updated_at: trx.fn.now() });
+      await this.changeLog.logStatus(meta, logicalId, work.id, status, ctx, trx, identity);
+      await this.saveEffect(jobId, { physicalId: work.id, status }, trx);
+    });
+  }
+
   /** 审批在途：推进工作版本行 status 到当前审批步骤，并记录 status 变迁 */
-  async advanceStatus(businessNo: string, stepStatus: number): Promise<void> {
+  async advanceStatus(businessNo: string, stepStatus: number, jobId?: string): Promise<void> {
+    if (await this.completedEffect(jobId)) return;
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance || !instance.target_record_id) return;
+    if (!instance) throw new NotFoundException('流程不存在');
     const meta = await this.getMeta(instance.module_id);
     if (!this.engineService.isVersioned(meta)) return;
+    if (!instance.target_record_id) throw new BadRequestException('流程缺少目标单据，不能确认同步完成');
     const work = await this.workingRow(meta, instance.target_record_id);
+    if (!work) throw new NotFoundException('流程对应的业务版本不存在');
     if (work) {
-      await this.businessDb(meta.mainTable.tableName).where('id', work.id)
-        .update({ status: stepStatus, updated_at: this.businessDb.fn.now() });
-      try {
-        await this.changeLog.logStatus(meta, instance.target_record_id, work.id, stepStatus, await this.approvalCtx(businessNo));
-      } catch (e) { console.warn(`[Audit] status 日志写入失败: ${(e as Error).message}`); }
+      await this.updateStatusWithAudit(meta, instance.target_record_id, work, stepStatus, await this.approvalCtx(businessNo), jobId);
     }
   }
 
   /** 终审通过：工作版本行 status→99 (归档)，记录 status 变迁 */
-  async finalizeChange(businessNo: string): Promise<any> {
+  async finalizeChange(businessNo: string, jobId?: string): Promise<any> {
+    const previous = await this.completedEffect(jobId);
+    if (previous) return previous;
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance || instance.macro_status !== 99) return null;
+    if (!instance || instance.macro_status !== 99) throw new BadRequestException('流程状态不允许完成归档同步');
     const meta = await this.getMeta(instance.module_id);
     if (!this.engineService.isVersioned(meta)) return null;
     const logicalId = instance.target_record_id;
-    if (!logicalId) return null;
+    if (!logicalId) throw new BadRequestException('流程缺少目标单据，不能确认同步完成');
     const t = meta.mainTable.tableName;
 
     // DELETE：审批通过后删除全部版本 (引擎删除时写 deleted 审计，携带审批身份)
     if (instance.action_type === 'DELETE') {
-      await this.engineService.deleteModuleRecord(instance.module_id, logicalId, await this.approvalCtx(businessNo));
+      await this.engineService.deleteModuleRecord(instance.module_id, logicalId, await this.approvalCtx(businessNo), jobId);
       console.log(`[Version] ${t}#${logicalId} 删除审批通过，已删除全部版本`);
       return { deleted: true };
     }
 
     const work = await this.workingRow(meta, logicalId);
-    if (!work) return null;
-    await this.businessDb(t).where('id', work.id).update({ status: STATUS_FINALIZED, updated_at: this.businessDb.fn.now() });
-    try {
-      await this.changeLog.logStatus(meta, logicalId, work.id, STATUS_FINALIZED, await this.approvalCtx(businessNo));
-    } catch (e) { console.warn(`[Audit] status 日志写入失败: ${(e as Error).message}`); }
+    if (!work) throw new NotFoundException('流程对应的业务版本不存在');
+    await this.updateStatusWithAudit(meta, logicalId, work, STATUS_FINALIZED, await this.approvalCtx(businessNo), jobId);
     console.log(`[Version] ${t}#${logicalId} 审批完结 → v${work.version} 归档 (status=${STATUS_FINALIZED})`);
     return { versionNo: work.version };
   }
 
   /** 驳回/撤回：工作版本行 status→-99 (取消归档)，记录 status 变迁 */
-  async cancelChange(businessNo: string): Promise<void> {
+  async cancelChange(businessNo: string, jobId?: string): Promise<void> {
+    if (await this.completedEffect(jobId)) return;
     const instance = await this.configDb('sys_approval_instance').where({ business_no: businessNo }).first();
-    if (!instance || !instance.target_record_id) return;
+    if (!instance) throw new NotFoundException('流程不存在');
     const meta = await this.getMeta(instance.module_id);
     if (!this.engineService.isVersioned(meta)) return;
+    if (!instance.target_record_id) throw new BadRequestException('流程缺少目标单据，不能确认同步完成');
     const work = await this.workingRow(meta, instance.target_record_id);
+    if (!work) throw new NotFoundException('流程对应的业务版本不存在');
     if (work) {
-      await this.businessDb(meta.mainTable.tableName).where('id', work.id)
-        .update({ status: STATUS_CANCELLED, updated_at: this.businessDb.fn.now() });
-      try {
-        await this.changeLog.logStatus(meta, instance.target_record_id, work.id, STATUS_CANCELLED, await this.approvalCtx(businessNo));
-      } catch (e) { console.warn(`[Audit] status 日志写入失败: ${(e as Error).message}`); }
+      await this.updateStatusWithAudit(meta, instance.target_record_id, work, STATUS_CANCELLED, await this.approvalCtx(businessNo), jobId);
     }
     console.log(`[Version] ${meta.mainTable.tableName}#${instance.target_record_id} 审批驳回 → v${work?.version} 取消归档 (status=${STATUS_CANCELLED})`);
   }
@@ -388,7 +512,9 @@ export class DocumentVersionService {
       .where('logical_id', recordId).orderBy('version', 'desc')
       .select('id', 'version', 'status', 'created_at', 'updated_at');
     const logs = await this.businessDb('data_change_log')
-      .where({ root_table: entity, root_id: recordId, table_name: entity });
+      .where({ root_table: entity, table_name: entity }).whereIn('root_id', rows.map((r: any) => r.id))
+      .whereNotExists(this.businessDb('audit_root_unresolved').select(this.businessDb.raw('1'))
+        .whereRaw('audit_root_unresolved.log_id = data_change_log.id'));
     const byPhysical = new Map<any, any[]>();
     logs.forEach((l: any) => {
       if (!byPhysical.has(l.record_id)) byPhysical.set(l.record_id, []);
@@ -408,13 +534,14 @@ export class DocumentVersionService {
       const nonStatus = entries.filter((e: any) => e.field_name !== 'status' && e.field_name !== 'deleted');
       const summary = nonStatus.map((e: any) => `${fieldLabel(e.field_name)}: ${this.fmtVal(e.new_value)}`).join('；');
       const isRestore = entries.some((e: any) => (e.label || '').startsWith('还原'));
-      const submitEntry = entries.find((e: any) => e.source === 'submit');
+      const submitRefs = [...new Set(entries.filter((e: any) => e.source === 'submit' && e.ref_id).map((e: any) => e.ref_id))];
       const firstOp = entries[0];
       return {
         id: r.id,
         versionNo: r.version,
         status: r.status,
-        businessNo: submitEntry?.ref_id ?? null,
+        businessNo: submitRefs.length === 1 ? submitRefs[0] : null,
+        businessNoAmbiguous: submitRefs.length > 1,
         changeSummary: summary || (Number(r.version) === 1 ? '初始版本' : ''),
         source: isRestore ? 'RESTORE' : (entries.length ? 'APPROVAL' : 'INITIAL'),
         operator: firstOp ? (userMap.get(firstOp.operator_id) ?? roleMap.get(firstOp.role_id) ?? null) : null,
@@ -462,11 +589,12 @@ export class DocumentVersionService {
    * - 当前已归档 (99/-99)：复制当前版本 → 新版本 (status=0)，再走引擎标准保存应用编辑值。
    * - 审批在途 (0,99)：拒绝 (应在审批中编辑保存)。
    * 编辑值一律交给引擎 saveModuleRecord 应用，复用其列级写权限校验、唯一性校验与字段级审计 (source=save)；
-   * 应用失败时回滚刚复制的草稿行，避免留下空副本。
+   * 复制、编辑、基线和审计在同一个业务事务内，失败时回滚，不会误删并发写入。
    */
   async saveChangeDraft(moduleId: string, recordId: any, payload: any, operator?: string, roleCode?: string) {
     const meta = await this.getMeta(moduleId);
     if (!this.engineService.isVersioned(meta)) throw new BadRequestException('该模块未启用版本化');
+    await this.engineService.assertNoPendingSync(moduleId, recordId);
     const t = meta.mainTable.tableName;
     const cur = await this.currentRow(meta, recordId);
     if (!cur) throw new NotFoundException(`单据不存在: ${recordId}`);
@@ -475,35 +603,34 @@ export class DocumentVersionService {
       throw new BadRequestException('单据审批在途，请在审批中编辑保存，或等待审批结束');
     }
 
-    // 归档单据：先复制出草稿新版本 (内容与当前版本一致)，随后由引擎应用编辑值
+    const src = payload?.[t] || payload || {};
     let draftId: any = cur.id;
     let createdVersion: number | null = null;
-    if (st !== 0) {
-      const nextVer = (await this.maxVersion(meta, recordId)) + 1;
-      await this.businessDb.transaction(async (trx) => {
-        draftId = await this.copyVersionRow(meta, cur.id, { logicalId: recordId, version: nextVer, status: 0 }, trx);
+    const savePayload = (mapped: any) => {
+      const data: Record<string, any> = { [t]: { ...mapped, id: recordId } };
+      for (const sub of meta.subTables) if (mapped[sub.tableName] !== undefined) data[sub.tableName] = mapped[sub.tableName];
+      for (const rel of meta.relations) if (mapped[rel.rightTable] !== undefined) data[rel.rightTable] = mapped[rel.rightTable];
+      return data;
+    };
+    if (st === 0) {
+      await this.engineService.saveModuleRecord(moduleId, savePayload(src), roleCode || 'admin', operator);
+    } else {
+      // 复制、基线、用户编辑和审计共享一个业务库事务；失败时全部回滚。
+      await this.businessDb.transaction(async trx => {
+        const latest = await trx(t).where('logical_id', recordId).where('status', '<>', STATUS_CANCELLED).orderBy('version', 'desc').first();
+        if (!latest || String(latest.id) !== String(cur.id) || Number(latest.status) !== st) {
+          throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+        }
+        const beforeClone = await this.changeLog.snapshot(meta, cur.id, trx);
+        const max = await trx(t).where('logical_id', recordId).max({ m: 'version' }).first();
+        const nextVer = Number(max?.m ?? 0) + 1;
+        const childIds = new Map<string, Map<string, any>>();
+        draftId = await this.copyVersionRow(meta, cur.id, { logicalId: recordId, version: nextVer, status: 0, childIds }, trx);
+        await this.saveVersionBaseline(meta, beforeClone, draftId, trx);
+        const mapped = this.translateClonedChildren(meta, src, childIds);
+        await this.engineService.saveModuleRecord(moduleId, savePayload(mapped), roleCode || 'admin', operator, trx);
+        createdVersion = nextVer;
       });
-      createdVersion = nextVer;
-    }
-
-    // 提案 (主表字段 + 明细 + 关联) → 引擎级联保存载荷 (主表按逻辑 id 定位当前草稿行)
-    const src = payload?.[t] || payload || {};
-    const data: Record<string, any> = { [t]: { ...src, id: recordId } };
-    for (const sub of meta.subTables) if (src[sub.tableName] !== undefined) data[sub.tableName] = src[sub.tableName];
-    for (const rel of meta.relations) if (src[rel.rightTable] !== undefined) data[rel.rightTable] = src[rel.rightTable];
-
-    try {
-      await this.engineService.saveModuleRecord(moduleId, data, roleCode || 'admin', operator);
-    } catch (e) {
-      if (createdVersion !== null) {
-        // 回滚刚复制的草稿副本 (仅本次新建行及其子行/链接)
-        await this.businessDb.transaction(async (trx) => {
-          for (const sub of meta.subTables) await trx(sub.tableName).where(sub.foreignKey, draftId).delete();
-          for (const rel of meta.relations) await trx(rel.junctionTable).where(rel.leftFk, draftId).delete();
-          await trx(t).where('id', draftId).delete();
-        });
-      }
-      throw e;
     }
 
     const row = await this.businessDb(t).where('id', draftId).first();
@@ -521,6 +648,8 @@ export class DocumentVersionService {
     if (!this.engineService.isVersioned(meta)) {
       throw new BadRequestException('该模块未启用版本化');
     }
+    await this.engineService.assertNoPendingSync(moduleId, recordId);
+    await this.engineService.assertNoActiveWorkflow(moduleId, recordId);
     const target = await this.businessDb(entity).where({ logical_id: recordId, version: versionNo }).first();
     if (!target) throw new NotFoundException(`版本不存在: v${versionNo}`);
 
@@ -528,17 +657,22 @@ export class DocumentVersionService {
     if (cur && Number(cur.status) > 0 && Number(cur.status) < STATUS_FINALIZED) {
       throw new BadRequestException('单据存在审批在途的变更，请先处理完毕再还原');
     }
-    const before = cur ? await this.changeLog.snapshot(meta, cur.id) : { main: {}, subs: {}, junctions: {} };
-
-    const nextVer = (await this.maxVersion(meta, recordId)) + 1;
+    const ctx = { operatorCode: operator, source: 'approval', refId: null, label: `还原自 v${versionNo}` };
+    const identity = await this.changeLog.resolveIdentity(operator);
+    let nextVer = 0;
     let newId: any;
     await this.businessDb.transaction(async (trx) => {
+      const latest = await trx(entity).where('logical_id', recordId).where('status', '<>', STATUS_CANCELLED).orderBy('version', 'desc').first();
+      if ((latest?.id ?? null) !== (cur?.id ?? null) || (latest && Number(latest.status) !== Number(cur.status))) throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+      const before = cur ? await this.changeLog.snapshot(meta, cur.id, trx) : { main: {}, subs: {}, junctions: {} };
+      const max = await trx(entity).where('logical_id', recordId).max({ m: 'version' }).first();
+      nextVer = Number(max?.m ?? 0) + 1;
       newId = await this.copyVersionRow(meta, target.id, {
         logicalId: recordId, version: nextVer, status: STATUS_FINALIZED,
       }, trx);
+      await this.saveVersionBaseline(meta, before, newId, trx);
+      await this.auditChange(meta, recordId, before, newId, STATUS_FINALIZED, ctx, trx, identity);
     });
-    const ctx = { operatorCode: operator, source: 'approval', refId: null, label: `还原自 v${versionNo}` };
-    await this.auditChange(meta, recordId, before, newId, STATUS_FINALIZED, ctx);
     console.log(`[Version] ${entity}#${recordId} 还原 v${versionNo} → 新版本 v${nextVer} (status=${STATUS_FINALIZED})`);
     return { versionNo: nextVer, restoredFrom: versionNo, physicalId: newId };
   }

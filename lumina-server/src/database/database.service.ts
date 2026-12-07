@@ -67,6 +67,15 @@ export class DatabaseService {
 
     try {
       const businessInitialized = await this.checkIfInitialized(this.businessDb, 'orders');
+      // 旧库必须先离线只读评估并备份，禁止服务启动时静默改写审计数据。
+      if (businessInitialized && await this.businessDb.schema.hasTable('data_change_log')) {
+        const hasLogs = !!(await this.businessDb('data_change_log').select('id').first());
+        const hasMarker = await this.businessDb.schema.hasTable('lumina_migrations') &&
+          !!(await this.businessDb('lumina_migrations').where('name', 'audit_physical_root_v1').first());
+        if (hasLogs && !hasMarker && process.env.LUMINA_ALLOW_AUDIT_ROOT_MIGRATION !== '1') {
+          throw new Error('旧审计日志待评估：先运行 npm run audit:assess（只读）并备份，再显式设置 LUMINA_ALLOW_AUDIT_ROOT_MIGRATION=1 执行迁移');
+        }
+      }
       if (!businessInitialized) {
         console.log('[数据库服务] 正在执行 init_business.sql...');
         const businessSql = fs.readFileSync(businessSqlPath, 'utf8');
@@ -95,6 +104,19 @@ export class DatabaseService {
       await this.ensureApprovalBaseline();
       await this.ensureChangeVersionTables();
       await this.ensureOrderVersioning();
+      await this.ensureVersionCapabilities();
+      await this.ensureBusinessLogicalIds();
+      await this.ensurePhysicalAuditRoots();
+      await this.businessDb.raw(`CREATE TABLE IF NOT EXISTS document_version_baseline (root_table TEXT NOT NULL, root_id INTEGER NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(root_table, root_id))`);
+      await this.businessDb.raw(`CREATE TABLE IF NOT EXISTS document_deleted_version (root_table TEXT NOT NULL, logical_id INTEGER NOT NULL, version INTEGER NOT NULL, root_id INTEGER NOT NULL, status INTEGER NOT NULL, PRIMARY KEY(root_table, logical_id, version), UNIQUE(root_table, root_id))`);
+      await this.businessDb.raw(`CREATE TABLE IF NOT EXISTS document_creator (root_table TEXT NOT NULL, logical_id INTEGER NOT NULL, creator_user_id INTEGER, creator_source TEXT NOT NULL DEFAULT 'actual', PRIMARY KEY(root_table, logical_id))`);
+      if (!await this.businessDb.schema.hasColumn('document_creator', 'creator_source')) await this.businessDb.schema.alterTable('document_creator', t => t.string('creator_source').notNullable().defaultTo('actual'));
+      await this.businessDb.raw(`CREATE TABLE IF NOT EXISTS workflow_sync_effect (job_id TEXT PRIMARY KEY, result TEXT NOT NULL)`);
+      await this.configDb.raw(`CREATE TABLE IF NOT EXISTS workflow_chain_snapshot (business_no TEXT PRIMARY KEY, nodes TEXT NOT NULL)`);
+      await this.configDb.raw(`CREATE TABLE IF NOT EXISTS workflow_chain_round (business_no TEXT NOT NULL, start_log_id INTEGER NOT NULL, nodes TEXT NOT NULL, PRIMARY KEY (business_no, start_log_id))`);
+      await this.configDb.raw(`CREATE TABLE IF NOT EXISTS workflow_sync_job (id TEXT PRIMARY KEY, business_no TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+      await this.configDb.raw(`CREATE INDEX IF NOT EXISTS idx_workflow_sync_pending ON workflow_sync_job (business_no, state)`);
+      if (!await this.configDb.schema.hasColumn('workflow_sync_job', 'payload')) await this.configDb.schema.alterTable('workflow_sync_job', t => t.text('payload'));
 
     } catch (error) {
       console.error('[数据库服务] 初始化过程中发生错误:', error);
@@ -102,6 +124,140 @@ export class DatabaseService {
     }
 
     console.log('[数据库服务] ========== 所有数据库初始化完成 ==========\n');
+  }
+
+  /** 旧 root_id 是逻辑 ID；仅在证据唯一时改写，无法定位的行隔离而不猜测。 */
+  private async ensurePhysicalAuditRoots(): Promise<void> {
+    const versioned = await this.configDb('table_meta')
+      .join('datasource_meta', 'table_meta.datasource_id', 'datasource_meta.id')
+      .where('table_meta.is_versioned', 1).where('datasource_meta.schema_name', 'business.db')
+      .select('table_meta.table_name');
+    const names = new Set(versioned.map((t: any) => t.table_name));
+    await this.businessDb.transaction(async trx => {
+      await trx.raw(`CREATE TABLE IF NOT EXISTS lumina_migrations (name TEXT PRIMARY KEY, completed_at TEXT NOT NULL)`);
+      await trx.raw(`CREATE TABLE IF NOT EXISTS audit_root_unresolved (log_id INTEGER PRIMARY KEY, reason TEXT NOT NULL)`);
+      if (await trx('lumina_migrations').where('name', 'audit_physical_root_v1').first()) return;
+      const rows = await trx('data_change_log').orderBy('id');
+      const grouped = new Map<string, any[]>();
+      for (const row of rows) {
+        if (!names.has(row.root_table)) continue;
+        const batch = row.ref_id != null && row.ref_id !== '' ? `ref:${row.ref_id}:time:${row.op_time}` : `row:${row.id}`;
+        const key = JSON.stringify([row.root_table, row.root_id, row.source, batch]);
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key)!.push(row);
+      }
+      let unresolved = 0;
+      for (const group of grouped.values()) {
+        const first = group[0];
+        const versions = await trx(first.root_table).where('logical_id', first.root_id).select('id');
+        const valid = new Set(versions.map((r: any) => String(r.id)));
+        const evidence = new Set(group.filter((r: any) => r.table_name === first.root_table && valid.has(String(r.record_id))).map((r: any) => String(r.record_id)));
+        let physical: any = null;
+        if (evidence.size === 1) physical = [...evidence][0];
+        for (const row of group) {
+          if (physical !== null) {
+            if (String(row.root_id) !== String(physical)) await trx('data_change_log').where('id', row.id).update({ root_id: physical });
+          } else {
+            await trx('audit_root_unresolved').insert({ log_id: row.id, reason: '无法唯一确定物理版本' });
+            unresolved++;
+          }
+        }
+      }
+      await trx('lumina_migrations').insert({ name: 'audit_physical_root_v1', completed_at: new Date().toISOString() });
+      if (unresolved) console.warn(`[Audit] ${unresolved} 条旧日志版本不明，保留原记录并隔离，未猜测归属`);
+    });
+  }
+
+  /** 版本化能力显式持久化；普通业务表即使有 version 字段也不会被新 logical_id 误识为版本表。 */
+  private async ensureVersionCapabilities(): Promise<void> {
+    if (await this.configDb.schema.hasColumn('table_meta', 'is_versioned')) return;
+    await this.configDb.schema.alterTable('table_meta', t => t.integer('is_versioned').notNullable().defaultTo(0));
+    const tables = await this.configDb('table_meta').select('id');
+    for (const table of tables) {
+      const fields = await this.configDb('field_meta').where('table_meta_id', table.id).whereIn('column_name', ['logical_id', 'version']).select('column_name');
+      if (new Set(fields.map((f: any) => f.column_name)).size === 2) {
+        await this.configDb('table_meta').where('id', table.id).update({ is_versioned: 1 });
+      }
+    }
+  }
+
+  /**
+   * 为本业务库中已注册的业务表引入稳定逻辑身份。
+   * 老行无法可靠推断跨版本血缘：仅按本行主键初始化，绝不按内容或顺序猜测。
+   * 新行由触发器在同一事务内填充；版本复制可显式继承来源 logical_id。
+   */
+  async ensureBusinessLogicalIds(tableIds?: number[]): Promise<void> {
+    let query = this.configDb('table_meta')
+      .join('datasource_meta', 'table_meta.datasource_id', 'datasource_meta.id')
+      .select('table_meta.id', 'table_meta.table_name', 'table_meta.primary_column', 'table_meta.is_versioned', 'datasource_meta.schema_name');
+    if (tableIds) query = query.whereIn('table_meta.id', tableIds);
+    else query = query.where('datasource_meta.schema_name', 'business.db');
+    const tables = await query;
+    if (tableIds && tables.length !== new Set(tableIds.map(Number)).size) throw new Error('表或数据源元数据不存在');
+    const q = (identifier: string) => `"${String(identifier).replace(/"/g, '""')}"`;
+    for (const meta of tables) {
+      const table = String(meta.table_name);
+      const pk = String(meta.primary_column || 'id');
+      if (meta.schema_name !== 'business.db') throw new Error(`数据源 ${meta.schema_name} 尚不支持逻辑身份升级`);
+      if (['data_change_log', 'document_creator', 'document_version_baseline', 'document_deleted_version', 'workflow_sync_effect'].includes(table)) {
+        throw new Error('系统审计及版本身份表不能注册为业务表');
+      }
+      if (!await this.businessDb.schema.hasTable(table)) {
+        if (tableIds) throw new Error(`业务表 ${table} 不存在`);
+        continue;
+      }
+      if (pk !== 'id') throw new Error(`业务表 ${table} 当前仅支持 id 物理主键`);
+      if (!await this.businessDb.schema.hasColumn(table, pk)) throw new Error(`业务表 ${table} 缺少主键列 ${pk}`);
+      const columns: any[] = await this.businessDb.raw(`PRAGMA table_info(${q(table)})`);
+      const primary = columns.find(c => c.name === pk);
+      if (!primary?.pk) throw new Error(`业务表 ${table} 主键 ${pk} 不是物理主键`);
+      const versioned = Number(meta.is_versioned) === 1;
+      await this.businessDb.transaction(async trx => {
+        if (!await trx.schema.hasColumn(table, 'logical_id')) {
+          await trx.schema.alterTable(table, t => t.specificType('logical_id', primary.type || 'TEXT'));
+        }
+        if (versioned) {
+          if (!columns.some(c => c.name === 'version') || !columns.some(c => c.name === 'status')) {
+            throw new Error(`版本表 ${table} 缺少 version 或 status 列`);
+          }
+          if (await trx(table).whereNull('logical_id').orWhere('logical_id', 0).first()) {
+            throw new Error(`版本表 ${table} 存在不确定的逻辑身份，不能自动猜测`);
+          }
+          await trx.raw(`CREATE UNIQUE INDEX IF NOT EXISTS ${q(`lumina_version_unique_${meta.id}`)} ON ${q(table)} (logical_id, version)`);
+          await trx.raw(`CREATE UNIQUE INDEX IF NOT EXISTS ${q(`lumina_inflight_unique_${meta.id}`)} ON ${q(table)} (logical_id) WHERE status > 0 AND status < 99`);
+          await trx.raw(`CREATE TRIGGER IF NOT EXISTS ${q(`lumina_logical_id_fill_versioned_${meta.id}`)} AFTER INSERT ON ${q(table)}
+            WHEN NEW.logical_id IS NULL OR NEW.logical_id = 0 BEGIN
+              UPDATE ${q(table)} SET logical_id = NEW.${q(pk)} WHERE ${q(pk)} = NEW.${q(pk)};
+            END`);
+          await trx.raw(`CREATE TRIGGER IF NOT EXISTS ${q(`lumina_logical_id_immutable_versioned_${meta.id}`)} BEFORE UPDATE OF logical_id ON ${q(table)}
+            WHEN OLD.logical_id IS NOT NULL AND OLD.logical_id <> 0 AND NEW.logical_id IS NOT OLD.logical_id BEGIN
+              SELECT RAISE(ABORT, 'logical_id is immutable');
+            END`);
+        } else {
+          await trx(table).whereNull('logical_id').update({ logical_id: trx.ref(pk) });
+          const trigger = q(`lumina_logical_id_${meta.id}`);
+          await trx.raw(`CREATE TRIGGER IF NOT EXISTS ${trigger} AFTER INSERT ON ${q(table)}
+            WHEN NEW.logical_id IS NULL BEGIN
+              UPDATE ${q(table)} SET logical_id = NEW.${q(pk)} WHERE ${q(pk)} = NEW.${q(pk)};
+            END`);
+          const lockTrigger = q(`lumina_logical_id_immutable_${meta.id}`);
+          await trx.raw(`CREATE TRIGGER IF NOT EXISTS ${lockTrigger} BEFORE UPDATE OF logical_id ON ${q(table)}
+            WHEN OLD.logical_id IS NOT NULL AND NEW.logical_id IS NOT OLD.logical_id BEGIN
+              SELECT RAISE(ABORT, 'logical_id is immutable');
+            END`);
+        }
+      });
+      let field = await this.configDb('field_meta').where({ table_meta_id: meta.id, column_name: 'logical_id' }).first();
+      if (!field) {
+        const [id] = await this.configDb('field_meta').insert({ table_meta_id: meta.id, column_name: 'logical_id', label: '逻辑ID', data_type: /INT/i.test(primary.type || '') ? 'NUMBER' : 'STRING', is_required: 0 });
+        field = { id };
+      }
+      const roles = await this.configDb('role').select('code');
+      for (const role of roles) {
+        const exists = await this.configDb('field_permission').where({ field_meta_id: field.id, role_code: role.code }).first();
+        if (!exists) await this.configDb('field_permission').insert({ field_meta_id: field.id, role_code: role.code, perm_value: 4 });
+      }
+    }
   }
 
   /**

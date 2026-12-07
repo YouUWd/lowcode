@@ -1,6 +1,12 @@
 import client from './client';
 
 export const workflowApi = {
+  getRecordSyncState(moduleId, recordId, userId) {
+    return client.get(`/workflow/sync-record/${moduleId}/${recordId}`, { params: { userId } });
+  },
+  retrySync(businessNo, role) {
+    return client.post(`/workflow/sync/${businessNo}/retry`, {}, { headers: { 'X-Role': role } });
+  },
   /**
    * 获取流程实例列表 (可按 moduleId/targetEntity/targetRecordId 过滤到具体单据)
    */
@@ -51,6 +57,8 @@ export const workflowApi = {
   handleTask(businessNo, data) {
     return client.post(`/workflow/handle/${businessNo}`, data);
   },
+
+  resubmit(businessNo, data) { return client.post(`/workflow/resubmit/${businessNo}`, data); },
 
   /**
    * 审批中编辑：当前审批节点相关人员 (有编辑权限) 修改在途表单，待下一节点确认 (不推进节点)

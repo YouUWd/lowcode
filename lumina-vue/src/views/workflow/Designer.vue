@@ -823,7 +823,7 @@ const saveWorkflow = async () => {
     // 审批链变更 → 失效并预热状态文案缓存，使列表/版本/表单的在途节点名即时刷新。
     invalidateChainNodes(moduleId.value);
     ensureChainNodes(moduleId.value, true);
-    alert(`流程已发布到模块「${moduleId.value}」，共 ${payload.length} 个节点。新发起的审批将按此配置执行。`);
+    alert(`流程已发布到模块「${moduleId.value}」，共 ${payload.length} 个节点。新提交及退回创建人后重新提交的审批将按此配置执行；已在途的审批轮次继续按原配置执行。`);
     await loadConfig();
   } catch (e) {
     const msg = e?.response?.data?.message || e?.message || '保存失败';
