@@ -113,7 +113,7 @@
               <div class="flex items-center gap-2.5">
                 <div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-black text-white" 
                      :class="user.val === 'admin_sys' ? 'bg-rose-500' : 'bg-primary/80'">
-                  {{ user.label.substring(0, 1) }}
+                  {{ user.avatarText || user.label.substring(0, 1) }}
                 </div>
                 <div>
                   <div class="font-bold leading-tight">{{ user.label }}</div>
@@ -137,6 +137,7 @@
 import { ref, onMounted, onUnmounted, computed } from 'vue';
 import { appState, selectRole, selectUser, selectWorkflowRole, selectWorkflowUser } from '../../store/app';
 import { modulesState } from '../../store/modules';
+import { APP_ROLES, APP_USERS, WORKFLOW_ROLES, WORKFLOW_USERS } from '../../config/identity';
 import { useRouter, useRoute } from 'vue-router';
 import { 
   ChevronRight, 
@@ -145,13 +146,7 @@ import {
   LayoutGrid, 
   ChevronDown, 
   IdCard, 
-  CheckCircle2,
-  UserCog,
-  BriefcaseBusiness,
-  ClipboardCheck,
-  Wallet,
-  User,
-  ShieldAlert
+  CheckCircle2
 } from 'lucide-vue-next';
 
 
@@ -188,31 +183,11 @@ const onSelectUser = (val) => {
 const showSwitcher = ref(false);
 const dropdownRef = ref(null);
 
-const appRoles = [
-  { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'editor', label: '订单编辑员', code: 'EDT', icon: BriefcaseBusiness, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'viewer', label: '订单查看员', code: 'VWR', icon: User, color: 'text-slate-600 bg-slate-50 border-slate-200' }
-];
-
-const appUsers = [
-  { val: 'admin_sys', label: '系统管理员', desc: '系统预置', icon: ShieldAlert, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'order_editor', label: '订单编辑员', desc: '订单业务操作', icon: User, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'order_viewer', label: '订单查看员', desc: '订单数据查看', icon: User, color: 'text-slate-600 bg-slate-50 border-slate-200' }
-];
-
-const workflowRoles = [
-  { val: 'admin', label: '系统管理员', code: 'ADM', icon: UserCog, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'order_operator', label: '订单经办人', code: 'OPR', icon: BriefcaseBusiness, color: 'text-sky-600 bg-sky-50 border-sky-200' },
-  { val: 'order_manager', label: '订单主管', code: 'MGR', icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance_reviewer', label: '财务审核员', code: 'FIN', icon: Wallet, color: 'text-amber-600 bg-amber-50 border-amber-200' }
-];
-
-const workflowUsers = [
-  { val: 'admin_sys', label: '系统管理员', desc: '系统预置', icon: ShieldAlert, color: 'text-rose-600 bg-rose-50 border-rose-200' },
-  { val: 'order_operator', label: '订单经办人', desc: '提交订单申请', icon: User, color: 'text-sky-600 bg-sky-50 border-sky-200' },
-  { val: 'order_manager_user', label: '订单主管', desc: '审核订单申请', icon: User, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
-  { val: 'finance_reviewer_user', label: '财务审核员', desc: '复核订单金额', icon: User, color: 'text-amber-600 bg-amber-50 border-amber-200' }
-];
+// 身份名录统一来自 config/identity.js (与 SQL role 种子对齐)
+const appRoles = APP_ROLES;
+const appUsers = APP_USERS;
+const workflowRoles = WORKFLOW_ROLES;
+const workflowUsers = WORKFLOW_USERS;
 
 const handleOutsideClick = (e) => {
   if (dropdownRef.value && !dropdownRef.value.contains(e.target)) {

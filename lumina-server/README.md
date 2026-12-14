@@ -95,7 +95,7 @@ GET /api/query/order
 - **NestJS 11.0.1** - 渐进式 Node.js 框架
 - **TypeScript 5.7.3** - 类型安全的 JavaScript 超集
 - **Knex.js 3.2.9** - SQL 查询构建器
-- **sqlite3 6.x** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
+- **better-sqlite3 12.11.1** - SQLite 驱动（准确版本以 `package.json` 和 lockfile 为准）
 
 ### 开发工具
 - **ESLint** - 代码质量检查
@@ -109,14 +109,33 @@ GET /api/query/order
 
 ### 环境要求
 
-- Node.js >= 18.0.0
+- Node.js 22–26；推荐 Node.js 22 或 24 LTS。`better-sqlite3@12.11.1` 支持这些主版本，暂不自动升级到 13。
 - npm >= 9.0.0
 
 ### 安装依赖
 
 ```bash
-npm install
+npm ci
 ```
+
+`better-sqlite3@12.11.1` 会先尝试下载匹配的预编译模块；仅下载失败或当前平台没有匹配文件时才回退到本地编译。上游为 Windows x64 / Node.js 24（ABI 137）提供预编译包，正常下载成功不需要安装 Visual Studio。下载来自 GitHub Releases，需要目标机器可以正常访问相应下载地址。若下载失败，不要忽略前面的下载错误；请提供完整安装日志以便排查，不必立即安装 VS。
+
+预编译模块取决于操作系统、架构、Node 主版本和网络，不保证所有环境均可直接安装。Linux 受限网络中如果需要本地编译且已有匹配头文件，可设置 `npm_config_nodedir` 指向其安装前缀；不要关闭 TLS 验证。驱动是同步的，长 SQL 查询可能阻塞 Node 事件循环，需要在目标环境评估负载。该版本的间接依赖 `prebuild-install@7` 会提示弃用，这是为支持预编译安装所接受的警告。
+
+#### Windows 安装与清理
+
+更新代码后，在 `lumina-server` 目录执行 `npm ci`。如果 `node_modules` 清理出现 `EPERM`，先关闭后端、终端中的监视进程及可能占用文件的编辑器，再重试。仍失败时确认当前目录是 `lumina-server`，只移除该目录下的 `node_modules` 后重试；**不要删除 `data` 或数据库文件**。
+
+安装后可执行：
+
+```powershell
+node -e "const db = new (require('better-sqlite3'))(':memory:'); console.log(db.prepare('select 1 as ok').get()); db.close()"
+npm run build
+npm test -- --runInBand
+```
+
+为消除测试覆盖率链上的旧版 glob，`overrides` 只将 `test-exclude` 的 glob 强制替换为 13.x（跨主版本，超出 test-exclude 7 声明范围）；升级上游后应复核并移除 override。已运行 Jest 与覆盖率测试，但不能保证所有 glob 使用场景兼容。SQLite 驱动切换保持原先外键检查关闭的行为，部署前请备份数据库并针对自定义模块和数据做回归。
+
 
 ### 启动开发服务器
 
@@ -356,8 +375,8 @@ lumina-server/
 │   │   └── engine.service.ts
 │   ├── modules/               # 业务模块配置
 │   │   └── modules.service.ts
-│   ├── permissions/           # 权限管理模块
-│   │   ├── permissions.controller.ts
+│   ├── permissions/           # 权限管理模块（位掩码列级权限）
+│   │   ├── field-permissions.controller.ts
 │   │   ├── permissions.module.ts
 │   │   └── permissions.service.ts
 │   ├── app.module.ts          # 应用主模块
@@ -390,7 +409,7 @@ lumina-server/
 
 ### 权限配置表
 
-> 注意：初始化 SQL 定义的是 `field_permission` 表，而部分权限服务实现访问 `sys_permission_config`。当前源码与建库脚本存在 schema 不一致，新增权限功能前应先核验实际数据库结构。
+> 权限统一由 `field_permission` 表按 (field_meta_id, role_code) 记录位掩码：1=UPDATE、2=CREATE、4=READ；`admin` 默认全权限。旧 `sys_permission_config` 权限节点链路已移除（见 `doc/ORDER_MODULE_PLAN.md` §3.5）。
 
 ---
 
@@ -636,7 +655,7 @@ npm install @nestjs/passport @nestjs/jwt passport passport-jwt
 
 ### Q: 权限配置丢失怎么办?
 
-A: 初始化 SQL 定义了 `field_permission` 权限表，但部分权限服务代码使用 `sys_permission_config` 表名。使用前请核对运行时 schema 与服务代码的一致性。当前 SQLite 数据库为文件存储，正常重启不会自动清空。
+A: 权限存储在配置库 `field_permission` 表（位掩码：1=UPDATE、2=CREATE、4=READ）。SQLite 数据库为文件存储，正常重启不会自动清空；误删后可删除 `data/` 目录重启以按 `sql/init_config.sql` 重新播种，或设置 `DB_REBUILD_ON_START=true`（会清空两份库文件，谨慎使用）。
 
 ### Q: 如何优化查询性能?
 

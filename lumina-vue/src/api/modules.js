@@ -1,18 +1,16 @@
 import client from './client';
 
+/**
+ * 模块注册与物理表绑定 API。
+ * 模块结构设计统一走 dataEngineApi.getModuleMeta (/module/:id/meta)；
+ * 旧的 getById/entities/mappings 字段映射链路已随旧引擎移除。
+ */
 export const modulesApi = {
   /**
    * 获取所有模块
    */
   getAll() {
     return client.get('/modules');
-  },
-
-  /**
-   * 获取单个模块配置
-   */
-  getById(id) {
-    return client.get(`/modules/${id}`);
   },
 
   /**
@@ -44,37 +42,23 @@ export const modulesApi = {
   },
 
   /**
-   * 同步所有关联实体
+   * 同步所有关联实体 (保留主表，整体替换其余绑定)
    */
   syncEntities(moduleId, entities) {
     return client.put(`/modules/${moduleId}/entities`, { entities });
   },
 
   /**
-   * 添加关联实体
+   * 添加关联实体绑定
    */
   addEntity(moduleId, entityData) {
     return client.post(`/modules/${moduleId}/entities`, entityData);
   },
 
   /**
-   * 删除关联实体
+   * 删除关联实体绑定 (entityId 即 table_meta_id)
    */
   deleteEntity(moduleId, entityId) {
     return client.delete(`/modules/${moduleId}/entities/${entityId}`);
-  },
-
-  /**
-   * 添加字段映射
-   */
-  addField(moduleId, fieldData) {
-    return client.post(`/modules/${moduleId}/fields`, fieldData);
-  },
-
-  /**
-   * 删除字段映射
-   */
-  deleteField(moduleId, logicalField) {
-    return client.delete(`/modules/${moduleId}/fields/${logicalField}`);
   }
 };

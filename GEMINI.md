@@ -38,7 +38,7 @@ npm run dev
 npm run build
 ```
 
-前端 API 客户端当前固定指向 `http://localhost:3001/api`。
+前端 API 客户端默认走同源 `/api`（`VITE_API_BASE` 可覆盖），开发时由 Vite 代理转发到后端 3001 端口。
 
 ## 架构与开发规范
 

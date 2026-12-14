@@ -1,13 +1,9 @@
 import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Knex } from 'knex';
-import { EntityRelation, ModulesService } from '../modules/modules.service';
+import { ModulesService } from '../modules/modules.service';
 import { PermissionsService } from '../permissions/permissions.service';
-import { QueryPayload, SavePayload } from './engine.dto';
-
-export interface QueryOptions {
-  page?: number;
-  pageSize?: number;
-}
+import { DataChangeLogService } from '../audit/data-change-log.service';
+import { QueryPayload } from './engine.dto';
 
 @Injectable()
 export class EngineService {
@@ -16,576 +12,71 @@ export class EngineService {
     @Inject('CONFIG_DB') private readonly configDb: Knex,
     private readonly permissionsService: PermissionsService,
     private readonly modulesService: ModulesService,
+    private readonly changeLogService: DataChangeLogService,
   ) {}
 
+  /** 待恢复流程禁止修改对应单据，避免重试覆盖新的业务变更。 */
+  async assertNoPendingSync(moduleId: string, logicalId: any, ownJob?: string) {
+    if (logicalId == null) return;
+    let q = this.configDb('workflow_sync_job as j').join('sys_approval_instance as i', 'j.business_no', 'i.business_no')
+      .where({ 'i.module_id': moduleId, 'i.target_record_id': String(logicalId), 'j.state': 'pending' });
+    if (ownJob) q = q.whereNot('j.id', ownJob);
+    const pending = await q.select('j.business_no').first();
+    if (pending) throw new BadRequestException(`单据流程 ${pending.business_no} 存在待恢复的业务同步，请先恢复`);
+  }
 
-  async executeDynamicQuery(config: any, options: QueryOptions = {}) {
-    const { primaryEntity, entities, mappings } = config;
+  async assertNoActiveWorkflow(moduleId: string, logicalId: any) {
+    const active = await this.configDb('sys_approval_instance').where({ module_id: moduleId, target_record_id: String(logicalId), macro_status: 1 }).first();
+    if (active) throw new BadRequestException('单据存在进行中的审批，请通过审批流程处理');
+  }
 
-    console.log('\n========== 混合查询开始 ==========');
-    console.log(`主表: ${primaryEntity.name}`);
+  /** 只接受明确登记的人员，不把角色的代表人员推测为创建人。 */
+  async explicitCreatorId(code?: string | null): Promise<number | null> {
+    if (!code) return null;
+    const user = await this.configDb('sys_user').where({ code }).first();
+    return user?.id ?? null;
+  }
 
-    // 分离关系类型
-    const oneToOneEntities = entities.filter(
-      (e: EntityRelation) => e.relationType === '1:1' || e.relationType === 'N:1'
-    );
-    const oneToManyEntities = entities.filter(
-      (e: EntityRelation) => e.relationType === '1:N'
-    );
+  /** 区分缺少归属（允许首次提交认领）与单据/注册身份异常（不可认领）。 */
+  async getDocumentCreatorInfo(moduleId: string, logicalId: any): Promise<{ creator: string | null; claimable: boolean }> {
+    if (logicalId == null) return { creator: null, claimable: false };
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable || !this.isVersioned(meta)) return { creator: null, claimable: false };
+    if (!await this.knex(meta.mainTable.tableName).where({ logical_id: logicalId }).where('status', '<>', -99).first()) return { creator: null, claimable: false };
+    const row = await this.knex('document_creator').where({ root_table: meta.mainTable.tableName, logical_id: logicalId }).first();
+    if (row?.creator_user_id == null) return { creator: null, claimable: true };
+    const user = await this.configDb('sys_user').where({ id: row.creator_user_id }).first();
+    return { creator: user?.code ?? null, claimable: false };
+  }
+  async getDocumentCreator(moduleId: string, logicalId: any): Promise<string | null> {
+    return (await this.getDocumentCreatorInfo(moduleId, logicalId)).creator;
+  }
 
-    console.log(`[关系分析] 1:1/N:1: ${oneToOneEntities.length} 个, 1:N: ${oneToManyEntities.length} 个`);
+  /** 主表是否版本化 (含 logical_id + version 列) */
+  isVersioned(meta: any): boolean {
+    if (typeof meta?.mainTable?.isVersioned === 'boolean') return meta.mainTable.isVersioned;
+    const cols = (meta?.mainTable?.fields || []).map((f: any) => f.columnName);
+    return cols.includes('logical_id') && cols.includes('version');
+  }
 
-    // 执行主查询（包含 1:1/N:1 关系）
-    const mainData = await this.executeMainQuery(
-      primaryEntity,
-      oneToOneEntities,
-      mappings,
-      options
-    );
+  /** 版本化主表：按逻辑 id 解析物理版本行 (指定 version 或当前生效版本 status<>-99 的最新 version) */
+  private async resolveVersionRow(meta: any, logicalId: any, version?: number | null, db: Knex | Knex.Transaction = this.knex): Promise<any> {
+    const t = meta.mainTable.tableName;
+    let q = db(t).where('logical_id', logicalId);
+    if (version !== undefined && version !== null) {
+      q = q.where('version', version);
+    } else {
+      q = q.where('status', '<>', -99).orderBy('version', 'desc');
+    }
+    return q.first();
+  }
 
-    console.log(`[主查询结果] ${mainData.length} 条记录`);
-
-    // 附加 1:N 关系数据
-    if (oneToManyEntities.length > 0 && mainData.length > 0) {
-      console.log(`[关联查询] 开始查询 ${oneToManyEntities.length} 个 1:N 关系`);
-      
-      await this.attachOneToManyRelations(
-        mainData,
-        oneToManyEntities,
-        primaryEntity,
-        config.id
+  /** 列表查询注入「当前生效版本」谓词 (status<>-99 且 version 为该单据最大) */
+  private applyCurrentVersionFilter(query: any, tableName: string) {
+    query.where(`${tableName}.status`, '<>', -99)
+      .whereRaw(
+        `${tableName}.version = (SELECT MAX(o2.version) FROM ${tableName} o2 WHERE o2.logical_id = ${tableName}.logical_id AND o2.status <> -99)`
       );
-    }
-
-    console.log('========== 混合查询结束 ==========\n');
-
-    return mainData;
-  }
-
-  private applyBffTransformers(data: any[], mappings: any[]) {
-    // DICT_MAP转换函数的字典
-    const dictionaries = {
-      EMP_STATUS: { '1': '在职', '0': '离职' },
-      PAYMENT_STATUS: { '1': '已发放', '0': '未发放' },
-      ORG_TYPE: { DEPT: '部门', CORP: '公司', GROUP: '集团' },
-      GENDER: { '1': '男', '2': '女', 'M': '男', 'F': '女' },
-    };
-
-    // 分类映射
-    const bffMappings = mappings.filter((m) => m.transformerEnv === 'frontend');
-    const databaseMappings = mappings.filter((m) => m.transformerEnv === 'database');
-    const simpleMappings = mappings.filter((m) => m.transformerEnv === 'none');
-
-    return data.map((row) => {
-      const result: any = {};
-
-      // 保留 id 字段（用于 1:N 关系关联）
-      if (row.id !== undefined) {
-        result.id = row.id;
-      }
-
-      // 1. 处理数据库转换字段（已经在数据库中计算好，使用逻辑字段名）
-      databaseMappings.forEach((mapping) => {
-        result[mapping.logicalField] = row[mapping.logicalField];
-      });
-
-      // 2. 处理简单映射字段（从 entity_field 格式映射到逻辑字段）
-      simpleMappings.forEach((mapping) => {
-        const pf = mapping.physicalFields?.[0];
-        if (pf) {
-          const fieldAlias = `${pf.entity}_${pf.field}`;
-          result[mapping.logicalField] = row[fieldAlias];
-        }
-      });
-
-      // 3. 处理前端转换字段（从 entity_field 格式的物理字段获取值并转换）
-      bffMappings.forEach((mapping) => {
-        try {
-          const transformed = this.evaluateTransformer(
-            mapping.transformer,
-            row,
-            mapping.physicalFields,
-            dictionaries,
-          );
-          result[mapping.logicalField] = transformed;
-        } catch (error) {
-          console.error(`转换 ${mapping.logicalField} 时出错:`, error);
-          result[mapping.logicalField] = null;
-        }
-      });
-
-      return result;
-    });
-  }
-
-  private async executeMainQuery(
-    primaryEntity: any,
-    oneToOneEntities: EntityRelation[],
-    mappings: any[],
-    options: QueryOptions
-  ) {
-    console.log(`[主查询] 构建查询...`);
-
-    const query = this.knex(primaryEntity.name);
-
-    // 识别使用的表（主表 + 1:1/N:1 关系表）
-    const usedEntities = new Set<string>();
-    usedEntities.add(primaryEntity.name);
-    oneToOneEntities.forEach(e => usedEntities.add(e.name));
-
-    console.log(`  使用的表: ${Array.from(usedEntities).join(', ')}`);
-
-    // 应用 LEFT JOIN
-    oneToOneEntities.forEach((entity) => {
-      const joinCond = entity.joinCondition;
-      const rightTable = primaryEntity.name;
-      
-      query.leftJoin(
-        entity.name,
-        `${entity.name}.${joinCond.left}`,
-        `${rightTable}.${joinCond.right}`,
-      );
-      console.log(`  ✓ LEFT JOIN ${entity.name} ON ${entity.name}.${joinCond.left} = ${rightTable}.${joinCond.right}`);
-    });
-
-    // 构建 SELECT 字段
-    const selectedFields = new Set<string>();
-
-    // 选择主表主键（用于 1:N 关系关联）
-    query.select(`${primaryEntity.name}.id`);
-    selectedFields.add(`${primaryEntity.name}.id`);
-    console.log(`  ✓ [主键] ${primaryEntity.name}.id`);
-
-    mappings.forEach((mapping: any) => {
-      // 只选择属于主查询实体的字段（排除 1:N 关系实体）
-      const allFieldsInUsedEntities = mapping.physicalFields?.every((pf: any) => 
-        usedEntities.has(pf.entity)
-      );
-
-      if (!allFieldsInUsedEntities) {
-        return; // 跳过 1:N 关系字段
-      }
-
-      if (mapping.transformer && mapping.transformerEnv === 'database') {
-        // 后端转换（数据库级别）：在数据库级别计算，使用逻辑字段名
-        let rawSql = mapping.transformer.replace(
-          /\$\{([^}]+)\}/g, 
-          (match: string, p1: string) => {
-            const pf = mapping.physicalFields?.find((f: any) => f.field === p1);
-            return pf ? `${pf.entity}.${pf.field}` : match;
-          }
-        );
-        
-        // MySQL 到 SQLite 转换
-        rawSql = rawSql.replace(
-          /DATE_FORMAT\(([^,]+),\s*"([^"]+)"\)/g,
-          (match: string, field: string, format: string) => {
-            const sqliteFormat = format
-              .replace(/%Y/g, '%Y')
-              .replace(/%m/g, '%m')
-              .replace(/%d/g, '%d')
-              .replace(/%H/g, '%H')
-              .replace(/%i/g, '%M')
-              .replace(/%s/g, '%S');
-            return `strftime('${sqliteFormat}', ${field})`;
-          }
-        );
-        
-        rawSql = rawSql.replace(
-          /TIMESTAMPDIFF\(YEAR,\s*([^,]+),\s*NOW\(\)\)/gi,
-          (match: string, field: string) => {
-            return `CAST((julianday('now') - julianday(${field})) / 365.25 AS INTEGER)`;
-          }
-        );
-        
-        rawSql = rawSql.replace(
-          /TIMESTAMPDIFF\((MONTH|DAY|HOUR|MINUTE|SECOND),\s*([^,]+),\s*NOW\(\)\)/gi,
-          (match: string, unit: string, field: string) => {
-            const divisors: Record<string, number> = {
-              'MONTH': 30.44,
-              'DAY': 1,
-              'HOUR': 1/24,
-              'MINUTE': 1/1440,
-              'SECOND': 1/86400,
-            };
-            const divisor = divisors[unit.toUpperCase()] || 1;
-            return `CAST((julianday('now') - julianday(${field})) / ${divisor} AS INTEGER)`;
-          }
-        );
-        
-        query.select(this.knex.raw(`${rawSql} AS ${mapping.logicalField}`));
-      } else {
-        // 前端转换和简单映射：统一选择物理字段（使用 entity_field 格式）
-        mapping.physicalFields?.forEach((pf: any) => {
-          const fieldAlias = `${pf.entity}_${pf.field}`;
-          if (!selectedFields.has(fieldAlias)) {
-            query.select(`${pf.entity}.${pf.field} AS ${fieldAlias}`);
-            selectedFields.add(fieldAlias);
-          }
-        });
-      }
-    });
-
-    // 应用分页
-    if (options.page && options.pageSize) {
-      const offset = (options.page - 1) * options.pageSize;
-      query.limit(options.pageSize).offset(offset);
-      console.log(`[分页] page=${options.page}, pageSize=${options.pageSize}`);
-    }
-
-    // 执行查询
-    const sqlQuery = query.toString();
-    console.log(`[SQL] ${sqlQuery}`);
-
-    const rawData = await query;
-    console.log(`[执行结果] ${rawData.length} 条记录`);
-
-    // 过滤只属于主查询的映射
-    const mainQueryMappings = mappings.filter((mapping: any) => {
-      return mapping.physicalFields?.every((pf: any) => usedEntities.has(pf.entity));
-    });
-
-    // 应用前端转换
-    const result = this.applyBffTransformers(rawData, mainQueryMappings);
-
-    return result;
-  }
-
-  private async attachOneToManyRelations(
-    mainData: any[],
-    entities: EntityRelation[],
-    primaryEntity: any,
-    moduleId: string
-  ) {
-    for (const entity of entities) {
-      console.log(`[子查询] ${entity.name}...`);
-
-      // 获取父记录 ID（直接使用主表 id）
-      const parentKeys = mainData
-        .map(row => row.id)
-        .filter(Boolean);
-
-      if (parentKeys.length === 0) {
-        console.log(`  ⊗ 没有父记录 ID，跳过`);
-        continue;
-      }
-
-      console.log(`  父记录 ID 数: ${parentKeys.length}`);
-
-      // 查询子记录
-      const childRecords = await this.queryChildRecords(
-        entity,
-        parentKeys,
-        moduleId,
-        primaryEntity.name
-      );
-
-      console.log(`  查询到子记录数: ${childRecords.length}`);
-
-      // 附加到主记录
-      mainData.forEach(row => {
-        const parentId = row.id;
-        
-        // 使用 entity.joinCondition.left 作为关联字段
-        const children = childRecords.filter(child => 
-          child[entity.joinCondition.left] === parentId
-        );
-
-        if (children.length > 0) {
-          // 清理子记录中的关联键字段
-          const cleanedChildren = children.map(child => {
-            const cleaned = { ...child };
-            delete cleaned[entity.joinCondition.left];
-            return cleaned;
-          });
-
-          // 使用实体名称的复数形式作为关系键
-          const relationKey = entity.name + 's';
-          row[relationKey] = cleanedChildren;
-        }
-      });
-    }
-  }
-
-  private async queryChildRecords(
-    entity: EntityRelation,
-    parentKeys: any[],
-    moduleId: string,
-    primaryEntityName: string
-  ) {
-    // 获取子表的字段映射（带权限过滤）
-    const childMappings = await this.getChildMappings(entity, moduleId, primaryEntityName);
-
-    console.log(`  子表字段映射数: ${childMappings.length}`);
-
-    // 如果没有任何字段有权限，跳过查询
-    if (childMappings.length === 0) {
-      console.log(`  ⊗ 子表 ${entity.name} 没有可访问的字段，跳过查询`);
-      return [];
-    }
-
-    // 构建子查询
-    const query = this.knex(entity.name)
-      .whereIn(entity.joinCondition.left, parentKeys);
-
-    // 构建 SELECT - 统一使用 entity_field 格式
-    const selectedFields = new Set<string>();
-
-    childMappings.forEach(mapping => {
-      if (!mapping) return;
-      
-      console.log(`  [字段] ${mapping.logicalField}, env: ${mapping.transformerEnv}`);
-      
-      if (mapping.transformer && mapping.transformerEnv === 'database') {
-        // 后端转换（数据库级别）：在数据库级别计算，使用逻辑字段名
-        let rawSql = mapping.transformer.replace(
-          /\$\{([^}]+)\}/g,
-          (match: string, p1: string) => {
-            const pf = mapping.physicalFields?.find((f: any) => f.field === p1);
-            return pf ? `${pf.entity}.${pf.field}` : match;
-          }
-        );
-        query.select(this.knex.raw(`${rawSql} AS ${mapping.logicalField}`));
-        console.log(`    后端转换: ${rawSql} AS ${mapping.logicalField}`);
-      } else {
-        // 前端转换和简单映射：统一选择物理字段（使用 entity_field 格式）
-        mapping.physicalFields?.forEach((pf: any) => {
-          const fieldAlias = `${pf.entity}_${pf.field}`;
-          const fieldKey = `${pf.entity}.${pf.field}`;
-          if (!selectedFields.has(fieldKey)) {
-            query.select(`${pf.entity}.${pf.field} AS ${fieldAlias}`);
-            selectedFields.add(fieldKey);
-            console.log(`    物理字段: ${fieldKey} AS ${fieldAlias}`);
-          }
-        });
-      }
-    });
-
-    // 添加关联键（用于附加到父记录）
-    const joinKeyField = `${entity.name}.${entity.joinCondition.left}`;
-    if (!selectedFields.has(joinKeyField)) {
-      query.select(joinKeyField);
-    }
-
-    // 执行查询
-    const sqlQuery = query.toString();
-    console.log(`  子查询 SQL: ${sqlQuery}`);
-
-    const childRecords = await query;
-    console.log(`  子查询原始结果数: ${childRecords.length}`);
-    if (childRecords.length > 0) {
-      console.log(`  第一条原始记录:`, childRecords[0]);
-    }
-
-    // 应用前端转换
-    const transformedRecords = this.applyBffTransformers(childRecords, childMappings);
-
-    if (transformedRecords.length > 0) {
-      console.log(`  第一条转换后记录:`, transformedRecords[0]);
-    }
-
-    // 保留关联键字段
-    transformedRecords.forEach((record, index) => {
-      record[entity.joinCondition.left] = childRecords[index][entity.joinCondition.left];
-    });
-
-    console.log(`  转换后记录数: ${transformedRecords.length}`);
-
-    return transformedRecords;
-  }
-
-  private async getChildMappings(entity: EntityRelation, moduleId: string, primaryEntityName: string) {
-    // 1:N 子查询只访问子表本身的字段
-    // 不访问主表，也不访问主表的关联表
-    const accessibleEntities = new Set<string>();
-    accessibleEntities.add(entity.name); // 只有子表本身
-    
-    console.log(`  [子查询] 实体 ${entity.name} 可访问的表: ${Array.from(accessibleEntities).join(', ')}`);
-
-    // 查询该实体的字段配置
-    const fields = await this.configDb('sys_module_field')
-      .where('module_id', moduleId)
-      .where('is_visible', true);
-
-    // 构建映射（从 source_mapping JSON 解析）
-    const mappings = fields
-      .map((field: any) => {
-        let physicalFields: Array<{ entity: string; field: string }> = [];
-        
-        if (field.source_mapping) {
-          try {
-            const sources = JSON.parse(field.source_mapping);
-            // 只保留来自子表的字段
-            physicalFields = sources
-              .filter((s: any) => accessibleEntities.has(s.entity))
-              .map((s: any) => ({
-                entity: s.entity,
-                field: s.field,
-              }));
-          } catch (e) {
-            console.warn(`[引擎服务] 解析 source_mapping 失败: ${field.logical_field}`, e);
-          }
-        }
-
-        if (physicalFields.length === 0) return null;
-
-        return {
-          displayName: field.display_name,
-          logicalField: field.logical_field,
-          physicalFields,
-          transformer: field.transformer,
-          transformerEnv: field.transformer_env,
-          renderIcon: field.render_icon,
-          renderType: field.render_type,
-        };
-      })
-      .filter(Boolean);
-
-    console.log(`  [子查询字段] 过滤前: ${mappings.length} 个映射`);
-
-    // 应用权限过滤
-    const filteredMappings = await this.permissionsService.filterMappingsByPermissions(
-      mappings,
-      moduleId
-    );
-
-    console.log(`  [子查询字段] 过滤后: ${filteredMappings.length} 个映射`);
-
-    return filteredMappings;
-  }
-
-  private evaluateTransformer(
-    transformer: string,
-    row: any,
-    physicalFields: any[],
-    dictionaries: any,
-  ): any {
-    // 将${field}占位符替换为数据库行中的实际值
-    let expression = transformer;
-
-    physicalFields.forEach((pf) => {
-      // 尝试多种字段别名格式，优先使用带实体前缀的格式
-      const fieldAlias = `${pf.entity}_${pf.field}`;
-      let value = row[fieldAlias];
-      
-      // 如果找不到，尝试不带前缀的字段名
-      if (value === undefined || value === null || value === '') {
-        value = row[pf.field];
-      }
-      
-      // 如果还是找不到，设置为空字符串
-      if (value === undefined || value === null) {
-        value = '';
-      }
-
-      // 转义字符串值
-      const escapedValue = typeof value === 'string' ? `'${value}'` : value;
-
-      // 将所有${fieldName}出现替换为实际值
-      expression = expression.replace(new RegExp(`\\$\\{${pf.field}\\}`, 'g'), escapedValue);
-    });
-
-    // 根据函数名称路由到相应的转换函数
-    if (expression.includes('DICT_MAP')) {
-      return this.evalDictMap(expression, dictionaries);
-    } else if (expression.includes('MASK_SENSITIVE')) {
-      return this.evalMaskSensitive(expression);
-    } else if (expression.includes('ASSEMBLE_FRACTION')) {
-      return this.evalAssembleFraction(expression);
-    } else if (expression.includes('ASSEMBLE_PERF_SUMMARY')) {
-      return this.evalAssemblePerfSummary(expression);
-    } else if (expression.includes('CONCAT')) {
-      return this.evalConcat(expression);
-    }
-
-    return expression;
-  }
-
-  private evalDictMap(expression: string, dictionaries: any): string {
-    // DICT_MAP('EMP_STATUS', '1') -> '在职'
-    // DICT_MAP("GENDER", 1) -> '男'
-    // 从字典中查找对应的值
-    const match = expression.match(/DICT_MAP\(["']([^"']+)["'],\s*["']?([^"',)]*)["']?\)/);
-    if (match) {
-      const [, dictCode, value] = match;
-      // 将值转换为字符串进行查找
-      const stringValue = String(value);
-      return dictionaries[dictCode]?.[stringValue] || value;
-    }
-    return expression;
-  }
-
-  private evalMaskSensitive(expression: string): string {
-    // MASK_SENSITIVE('110101199001011234', 'ALL') -> '110***1234'
-    // 掩盖敏感数据（PII），保留前3位和后4位
-    const match = expression.match(/MASK_SENSITIVE\('([^']+)',\s*'([^']+)'\)/);
-    if (match) {
-      const value = match[1];
-      if (value.length >= 7) {
-        return value.substring(0, 3) + '****' + value.substring(value.length - 4);
-      }
-    }
-    return expression;
-  }
-
-  private evalAssembleFraction(expression: string): string {
-    // ASSEMBLE_FRACTION(50, 100) -> '50 / 100'
-    // 格式化分数值，用于显示比例
-    const match = expression.match(/ASSEMBLE_FRACTION\((\d+),\s*(\d+)\)/);
-    if (match) {
-      const [, current, max] = match;
-      return `${current} / ${max}`;
-    }
-    return expression;
-  }
-
-  private evalAssemblePerfSummary(expression: string): string {
-    // ASSEMBLE_PERF_SUMMARY(95, 'A') -> '95 (A)'
-    // 格式化性能总结，显示分数和等级
-    const match = expression.match(/ASSEMBLE_PERF_SUMMARY\(([^,]+),\s*'([^']+)'\)/);
-    if (match) {
-      const [, score, grade] = match;
-      return `${score} (${grade})`;
-    }
-    return expression;
-  }
-
-  private evalConcat(expression: string): string {
-    // CONCAT('John', ' ', 'Doe') -> 'John Doe'
-    const match = expression.match(/CONCAT\((.*)\)/);
-    if (match) {
-      const argsString = match[1];
-      const args: string[] = [];
-      let currentArg = '';
-      let inQuote = false;
-      let quoteChar = '';
-      
-      for (let i = 0; i < argsString.length; i++) {
-        const char = argsString[i];
-        
-        if ((char === '"' || char === "'") && !inQuote) {
-          inQuote = true;
-          quoteChar = char;
-        } else if (char === quoteChar && inQuote) {
-          inQuote = false;
-          quoteChar = '';
-        } else if (char === ',' && !inQuote) {
-          args.push(currentArg);
-          currentArg = '';
-        } else {
-          if (inQuote || char.trim() !== '') {
-            currentArg += char;
-          }
-        }
-      }
-      
-      if (currentArg !== undefined) {
-        args.push(currentArg);
-      }
-      
-      return args.join('');
-    }
-    return expression;
   }
 
   /**
@@ -609,12 +100,20 @@ export class EngineService {
       throw new BadRequestException(`表 [${meta.mainTable.tableName}] 无任何可读字段`);
     }
 
+    const versioned = this.isVersioned(meta);
+
     if (payload.id !== undefined && payload.id !== null) {
       // ================== 详情模式 ==================
-      const query = this.knex(meta.mainTable.tableName).where('id', payload.id).first();
-      const mainRow = await query;
-      if (!mainRow) {
-        return null;
+      // 版本化：payload.id 为逻辑 id，解析到物理版本行 (指定 version 或当前生效版本)
+      let mainRow: any;
+      let physicalId: any = payload.id;
+      if (versioned) {
+        mainRow = await this.resolveVersionRow(meta, payload.id, payload.version);
+        if (!mainRow) return null;
+        physicalId = mainRow.id;
+      } else {
+        mainRow = await this.knex(meta.mainTable.tableName).where('id', payload.id).first();
+        if (!mainRow) return null;
       }
 
       const detailResult: Record<string, any> = {};
@@ -633,6 +132,8 @@ export class EngineService {
           mainObj[field.columnName] = '***';
         }
       }
+      // 版本化：对外 id 统一为逻辑 id (物理 id 仅内部用于子表外键)
+      if (versioned) mainObj.id = mainRow.logical_id;
       detailResult[meta.mainTable.tableName] = mainObj;
 
       // 组装 1:1/N:1 JOIN 表
@@ -676,7 +177,7 @@ export class EngineService {
         for (const withOpt of payload.with) {
           const subTable = meta.subTables.find(s => s.tableName === withOpt.tableName);
           if (subTable) {
-            const children = await this.knex(subTable.tableName).where(subTable.foreignKey, payload.id);
+            const children = await this.knex(subTable.tableName).where(subTable.foreignKey, physicalId);
             const filteredChildren = children.map(child => {
               const cleaned: Record<string, any> = {};
               for (const field of subTable.fields) {
@@ -703,7 +204,7 @@ export class EngineService {
 
             const rightRows = await this.knex(rel.rightTable)
               .join(rel.junctionTable, `${rel.rightTable}.${rel.rightJoinColumn}`, '=', `${rel.junctionTable}.${rel.rightFk}`)
-              .where(`${rel.junctionTable}.${rel.leftFk}`, payload.id)
+              .where(`${rel.junctionTable}.${rel.leftFk}`, physicalId)
               .select(`${rel.rightTable}.*`);
 
             const filteredRelations = rightRows.map(row => {
@@ -729,6 +230,11 @@ export class EngineService {
     } else {
       // ================== 列表模式 ==================
       const query = this.knex(meta.mainTable.tableName);
+
+      // 版本化：仅返回当前生效版本 (草稿/历史/取消不出现)
+      if (versioned) {
+        this.applyCurrentVersionFilter(query, meta.mainTable.tableName);
+      }
 
       const activeJoins = meta.joinTables.filter(jt =>
         payload.with && payload.with.some(w => w.tableName === jt.tableName)
@@ -900,6 +406,10 @@ export class EngineService {
               mainObj[f.columnName] = '***';
             }
           });
+          // 版本化：对外 id 统一为逻辑 id (子表级联已在前面按物理 id 完成)
+          if (versioned && mainObj.logical_id !== undefined && mainObj.logical_id !== '***') {
+            mainObj.id = mainObj.logical_id;
+          }
           row[meta.mainTable.tableName] = mainObj;
 
           // 2. 打包 JOIN 关联表
@@ -937,9 +447,33 @@ export class EngineService {
   }
 
   /**
+   * N:M 关联写入鉴权 (P1 收口)。
+   * 有权修改关联 = 管理员，或中间表外键列具备写权限 (显式配置)，
+   * 或主表具备写能力 (模块级：能编辑主记录即可维护其关联)。
+   * 中间表是引擎维护的关系管道，业务角色通常经主表编辑权间接获得关联维护权；
+   * 只读角色 (如 viewer/流程角色) 既无中间表写权限也无主表写能力 → 拒绝。
+   */
+  private canModifyRelation(rel: any, meta: any, roleCode: string, permMap: Map<string, number>, isUpdate: boolean): boolean {
+    if (roleCode === 'admin') return true;
+    const j = rel.junctionTable;
+    // 路径1：中间表外键列写权限 (全删全插需同时具备 CREATE 与 UPDATE)
+    const junctionWrite =
+      this.permissionsService.hasWritePermission(roleCode, j, rel.leftFk, permMap, false) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.rightFk, permMap, false) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.leftFk, permMap, true) &&
+      this.permissionsService.hasWritePermission(roleCode, j, rel.rightFk, permMap, true);
+    if (junctionWrite) return true;
+    // 路径2：主表写能力 (模块级回退)
+    return meta.mainTable.fields.some((f: any) =>
+      f.columnName !== 'id' && f.columnName !== 'created_at' && f.columnName !== 'updated_at' &&
+      this.permissionsService.hasWritePermission(roleCode, meta.mainTable.tableName, f.columnName, permMap, isUpdate)
+    );
+  }
+
+  /**
    * 事务性一键级联保存记录（包含列级权限校验、一对多物理覆盖及多对多同步）
    */
-  async saveModuleRecord(moduleId: string, data: any, roleCode: string) {
+  async saveModuleRecord(moduleId: string, data: any, roleCode: string, auditOperator?: string, externalTrx?: Knex.Transaction) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -953,13 +487,52 @@ export class EngineService {
     // 支持主表数据嵌套在以表名命名的属性下 (如 data.orders.order_no)
     const mainData = data[meta.mainTable.tableName] || data;
     const isUpdate = mainData.id !== undefined && mainData.id !== null;
+    const versioned = this.isVersioned(meta);
+    if (versioned && isUpdate) {
+      await this.assertNoPendingSync(moduleId, mainData.id);
+      if (!externalTrx) {
+        await this.assertNoActiveWorkflow(moduleId, mainData.id);
+      }
+    }
+    // 版本化主表：logical_id/version/status 为系统/生命周期列，不允许直接保存
+    const versionSystemCols = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
 
-    const trx = await this.knex.transaction();
+    // 版本化更新：解析当前生效物理行并校验生命周期 (仅 status=0 草稿可直接编辑)
+    let physicalId: any = mainData.id;
+    let logicalId: any = mainData.id;
+    if (versioned && isUpdate) {
+      const cur = await this.resolveVersionRow(meta, mainData.id, null, externalTrx ?? this.knex);
+      if (!cur) {
+        throw new NotFoundException(`单据不存在: ${mainData.id}`);
+      }
+      if (Number(cur.status) !== 0) {
+        throw new BadRequestException('单据已冻结或审批在途，禁止直接编辑，请发起变更审批生成新版本');
+      }
+      physicalId = cur.id;
+      logicalId = cur.logical_id;
+    }
+
+    // 身份查询使用配置库，必须在业务事务之前完成，避免同连接重入。
+    const auditIdentity = versioned ? await this.changeLogService.resolveIdentity(auditOperator ?? roleCode) : null;
+    const creatorId = versioned && !isUpdate ? await this.explicitCreatorId(auditOperator ?? roleCode) : null;
+    const trx = externalTrx ?? await this.knex.transaction();
     try {
+      let auditBefore: any = null;
+      if (versioned) {
+        if (isUpdate) {
+          const current = await trx(meta.mainTable.tableName).where('logical_id', logicalId)
+            .where('status', '<>', -99).orderBy('version', 'desc').first();
+          if (!current || String(current.id) !== String(physicalId) || Number(current.status) !== 0) {
+            throw new BadRequestException('单据版本或状态已变化，请刷新后重试');
+          }
+          auditBefore = await this.changeLogService.snapshot(meta, physicalId, trx);
+        } else auditBefore = { main: {}, subs: {}, junctions: {} };
+      }
       const mainFieldsToSave: Record<string, any> = {};
       
       for (const field of meta.mainTable.fields) {
-        if (field.columnName === 'id') continue;
+        if (field.columnName === 'id' || field.columnName === 'logical_id') continue;
+        if (versioned && versionSystemCols.includes(field.columnName)) continue;
         if (mainData[field.columnName] !== undefined) {
           const hasWrite = this.permissionsService.hasWritePermission(roleCode, meta.mainTable.tableName, field.columnName, permMap, isUpdate);
           if (!hasWrite) {
@@ -971,22 +544,53 @@ export class EngineService {
         }
       }
 
-      let mainRecordId = mainData.id;
+      await this.validateReferenceValues(meta, mainFieldsToSave, trx);
+
+      // 版本化：order_no 在「当前生效版本」中唯一 (引擎写入路径校验，单连接串行无竞态)
+      if (versioned && mainFieldsToSave.order_no !== undefined) {
+        const t = meta.mainTable.tableName;
+        let conflictQ = trx(t).where('order_no', mainFieldsToSave.order_no)
+          .where('status', '<>', -99)
+          .whereRaw(`version = (SELECT MAX(o2.version) FROM ${t} o2 WHERE o2.logical_id = ${t}.logical_id AND o2.status <> -99)`);
+        if (isUpdate) conflictQ = conflictQ.where('logical_id', '<>', logicalId);
+        const conflict = await conflictQ.first();
+        if (conflict) {
+          throw new BadRequestException(`订单号已存在: ${mainFieldsToSave.order_no}`);
+        }
+      }
+
+      let mainRecordId = physicalId;
 
       if (isUpdate) {
         await trx(meta.mainTable.tableName)
-          .where('id', mainRecordId)
+          .where('id', physicalId)
           .update({
             ...mainFieldsToSave,
             updated_at: trx.fn.now()
           });
+        mainRecordId = physicalId;
       } else {
-        const [insertedId] = await trx(meta.mainTable.tableName).insert({
+        const insertData: Record<string, any> = {
           ...mainFieldsToSave,
           created_at: trx.fn.now(),
           updated_at: trx.fn.now()
-        });
+        };
+        if (versioned) {
+          insertData.logical_id = 0; // 占位，插入后回填物理 id (首版 logical_id = id)
+          insertData.version = 1;
+          insertData.status = 0;
+        }
+        const [insertedId] = await trx(meta.mainTable.tableName).insert(insertData);
         mainRecordId = insertedId;
+        if (versioned) {
+          // 物理/逻辑 ID 复用会把已删除单据的审计归到新单据，宁可拒绝。
+          const reused = await trx('document_deleted_version').where('root_table', meta.mainTable.tableName)
+            .andWhere(q => q.where('root_id', insertedId).orWhere('logical_id', insertedId)).first();
+          if (reused) throw new BadRequestException('新行 ID 与已删除版本冲突，拒绝复用审计身份');
+          await trx(meta.mainTable.tableName).where('id', insertedId).update({ logical_id: insertedId });
+          logicalId = insertedId;
+          await trx('document_creator').insert({ root_table: meta.mainTable.tableName, logical_id: insertedId, creator_user_id: creatorId, creator_source: creatorId == null ? 'unknown' : 'actual' });
+        }
       }
 
 
@@ -998,7 +602,7 @@ export class EngineService {
           for (const item of incomingItems) {
             const itemIsUpdate = item.id !== undefined && item.id !== null;
             for (const field of subTable.fields) {
-              if (field.columnName === 'id' || field.columnName === subTable.foreignKey) continue;
+              if (field.columnName === 'id' || field.columnName === 'logical_id' || field.columnName === subTable.foreignKey) continue;
               if (item[field.columnName] !== undefined) {
                 const hasWrite = this.permissionsService.hasWritePermission(roleCode, subTable.tableName, field.columnName, permMap, itemIsUpdate);
                 if (!hasWrite) {
@@ -1013,8 +617,17 @@ export class EngineService {
           const existingItems = await trx(subTable.tableName).where(subTable.foreignKey, mainRecordId).select('id');
           const existingIds = existingItems.map(i => i.id);
 
-          const incomingIds = incomingItems.map(i => i.id).filter(Boolean);
-          const idsToDelete = existingIds.filter(id => !incomingIds.includes(id));
+          const incomingIds = incomingItems.map(i => i.id).filter((id: any) => id !== undefined && id !== null);
+          const existingSet = new Set(existingIds.map((id: any) => String(id)));
+          const seen = new Set<string>();
+          for (const id of incomingIds) {
+            const key = String(id);
+            if (!existingSet.has(key) || seen.has(key)) {
+              throw new BadRequestException(`明细 [${subTable.tableName}] 不属于当前单据或重复: ${id}`);
+            }
+            seen.add(key);
+          }
+          const idsToDelete = existingIds.filter(id => !seen.has(String(id)));
 
           if (idsToDelete.length > 0) {
             await trx(subTable.tableName).whereIn('id', idsToDelete).delete();
@@ -1023,7 +636,7 @@ export class EngineService {
           for (const item of incomingItems) {
             const itemFields: Record<string, any> = {};
             subTable.fields.forEach(f => {
-              if (f.columnName === 'id') return;
+              if (f.columnName === 'id' || f.columnName === 'logical_id') return;
               if (f.columnName === subTable.foreignKey) {
                 itemFields[f.columnName] = mainRecordId;
               } else if (item[f.columnName] !== undefined) {
@@ -1032,7 +645,7 @@ export class EngineService {
             });
 
             if (item.id) {
-              await trx(subTable.tableName).where('id', item.id).update(itemFields);
+              await trx(subTable.tableName).where('id', item.id).where(subTable.foreignKey, mainRecordId).update(itemFields);
             } else {
               await trx(subTable.tableName).insert(itemFields);
             }
@@ -1040,36 +653,230 @@ export class EngineService {
         }
       }
 
-      // 级联处理多对多关系 (RELATION)
+      // 级联处理多对多关系 (RELATION) — 写入鉴权收口 (P1)
       for (const rel of meta.relations) {
-        if (data[rel.rightTable] !== undefined) {
-          const incomingRelations = data[rel.rightTable] || [];
-          const targetIds = incomingRelations.map((r: any) => r.id).filter(Boolean);
+        if (data[rel.rightTable] === undefined) continue;
 
-          await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).delete();
-          
-          if (targetIds.length > 0) {
-            const junctionInserts = targetIds.map(tId => ({
-              [rel.leftFk]: mainRecordId,
-              [rel.rightFk]: tId
-            }));
-            await trx(rel.junctionTable).insert(junctionInserts);
+        const incomingRelations = data[rel.rightTable] || [];
+        const targetIds: any[] = [...new Set<any>(incomingRelations.map((r: any) => r.id).filter((v: any) => v !== null && v !== undefined))];
+
+        // 鉴权1：关联修改权 (中间表写权限 或 主表写能力)
+        if (!this.canModifyRelation(rel, meta, roleCode, permMap, isUpdate)) {
+          throw new BadRequestException(`当前角色无权修改模块关联 [${rel.rightTable}]`);
+        }
+
+        // 鉴权2：右表可读 (不能关联不可见的记录)
+        const rightDisplay = rel.displayField || rel.rightJoinColumn;
+        if (targetIds.length > 0 && !this.permissionsService.hasReadPermission(roleCode, rel.rightTable, rightDisplay, permMap)) {
+          throw new BadRequestException(`当前角色无权读取关联目标 [${rel.rightTable}]，不能建立关联`);
+        }
+
+        // 引用完整性：目标 id 必须真实存在于右表 (业务库无物理外键，引擎兜底)
+        if (targetIds.length > 0) {
+          const existing = await trx(rel.rightTable).whereIn(rel.rightJoinColumn, targetIds).select(rel.rightJoinColumn);
+          const existingIds = new Set(existing.map((e: any) => e[rel.rightJoinColumn]));
+          const missing = targetIds.filter((id: any) => !existingIds.has(id));
+          if (missing.length > 0) {
+            throw new BadRequestException(`关联 [${rel.rightTable}] 存在无效目标 id: ${missing.join(', ')}`);
           }
         }
+
+        // 保留未变化链接的物理行及逻辑身份，仅增删实际变化的链接。
+        const links = await trx(rel.junctionTable).where(rel.leftFk, mainRecordId);
+        const wanted = new Set(targetIds.map(String));
+        const present = new Set(links.map((link: any) => String(link[rel.rightFk])));
+        const removed = links.filter((link: any) => !wanted.has(String(link[rel.rightFk]))).map((link: any) => link.id);
+        if (removed.length) await trx(rel.junctionTable).where(rel.leftFk, mainRecordId).whereIn('id', removed).delete();
+        const added = targetIds.filter((id: any) => !present.has(String(id)));
+        if (added.length) await trx(rel.junctionTable).insert(added.map(tId => ({ [rel.leftFk]: mainRecordId, [rel.rightFk]: tId })));
       }
 
-      await trx.commit();
-      return mainRecordId;
+      // 数据和直接保存审计共享业务事务：日志失败则回滚业务变更。
+      if (versioned) {
+        const auditAfter = await this.changeLogService.snapshot(meta, mainRecordId, trx);
+        await this.changeLogService.logDiff(meta, logicalId, auditBefore, auditAfter, mainRecordId, {
+          operatorCode: auditOperator ?? roleCode, source: 'save', refId: `SAVE-${Date.now()}`, label: '保存',
+        }, trx, auditIdentity);
+      }
+      if (!externalTrx) await trx.commit();
+      // 版本化：对外返回逻辑 id (前端/审批继续用 id 字段，无感)
+      return versioned ? logicalId : mainRecordId;
     } catch (e) {
-      await trx.rollback();
+      if (!externalTrx) await trx.rollback();
       throw e;
     }
   }
 
   /**
+   * 查询模块 N:M 关系右表的候选项全集 (供动态表单的多选绑定使用)
+   * 按角色列权限过滤/脱敏，与 executeQueryPayload 的 RELATION 装配保持一致。
+   */
+  async getRelationOptions(moduleId: string, rightTable: string, roleCode: string) {
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta) {
+      throw new NotFoundException(`模块不存在: ${moduleId}`);
+    }
+
+    const rel = meta.relations.find(
+      (r: any) => r.rightTable === rightTable || r.name === rightTable,
+    );
+    if (!rel) {
+      throw new NotFoundException(`模块 ${moduleId} 未定义指向 ${rightTable} 的多对多关系`);
+    }
+
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+
+    const rightFields = await this.configDb('field_meta')
+      .join('table_meta', 'field_meta.table_meta_id', 'table_meta.id')
+      .where('table_meta.table_name', rel.rightTable)
+      .orderBy('field_meta.id', 'asc')
+      .select('field_meta.column_name');
+
+    const rightRows = await this.knex(rel.rightTable)
+      .select(`${rel.rightTable}.*`)
+      .orderBy(`${rel.rightTable}.${rel.rightJoinColumn}`, 'asc')
+      .limit(200);
+
+    return rightRows.map((row: any) => {
+      const cleaned: Record<string, any> = {};
+      rightFields.forEach((f: any) => {
+        if (this.permissionsService.hasReadPermission(roleCode, rel.rightTable, f.column_name, permMap)) {
+          cleaned[f.column_name] = row[f.column_name];
+        } else {
+          cleaned[f.column_name] = '***';
+        }
+      });
+      return cleaned;
+    });
+  }
+
+  /**
    * 事务级联物理删除主记录及其从表/关联记录
    */
-  async deleteModuleRecord(moduleId: string, id: number | string) {
+  /** 校验显式提交的参考键；空值代表解除关联。调用方可传入业务事务。 */
+  async validateReferenceValues(meta: any, main: any, db: Knex | Knex.Transaction = this.knex) {
+    for (const join of meta.joinTables || []) {
+      const value = main?.[join.sourceField];
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value !== 'string' && typeof value !== 'number') throw new BadRequestException(`关联字段 ${join.sourceField} 无效`);
+      const exists = await db(join.tableName).where(join.targetField, value).first(join.targetField);
+      if (!exists) throw new BadRequestException(`关联字段 ${join.sourceField} 的所选记录不存在`);
+    }
+  }
+
+  async validateModuleReferences(moduleId: string, payload: any) {
+    const meta = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable) throw new NotFoundException(`模块不存在: ${moduleId}`);
+    await this.validateReferenceValues(meta, payload?.[meta.mainTable.tableName] || payload || {});
+  }
+
+  /** 仅返回模块配置的主表参考关系；每列受 READ 约束。 */
+  async getReferenceOptions(moduleId: string, table: string, roleCode: string) {
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta?.mainTable) throw new NotFoundException(`模块不存在: ${moduleId}`);
+    const join = meta.joinTables.find((j: any) => j.tableName === table);
+    if (!join) throw new NotFoundException('模块未配置该参考关系');
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    if (!this.permissionsService.hasReadPermission(roleCode, meta.mainTable.tableName, join.sourceField, permMap) ||
+        !this.permissionsService.hasReadPermission(roleCode, table, join.targetField, permMap) ||
+        !this.permissionsService.hasReadPermission(roleCode, table, join.displayField, permMap)) return [];
+    const rows = await this.knex(table).select(join.fields.map((f: any) => f.columnName)).orderBy(join.targetField);
+    return rows.map((row: any) => {
+      const result: Record<string, any> = {};
+      for (const field of join.fields) result[field.columnName] =
+        this.permissionsService.hasReadPermission(roleCode, table, field.columnName, permMap) ? row[field.columnName] : '***';
+      return result;
+    });
+  }
+
+  /**
+   * 变更内容对比 (供审批人查看「修改前 → 修改后」)。
+   * baseline = 提交审批时的业务快照；payload = 提案值。
+   * 按角色 READ 位脱敏，标签取自元数据，并检测审批期间的数据漂移 (drift)。
+   */
+  async getChangeSet(moduleId: string, recordId: any, baseline: any, payload: any, roleCode: string) {
+    const meta: any = await this.modulesService.getModuleMeta(moduleId);
+    if (!meta || !meta.mainTable) {
+      throw new NotFoundException(`模块或主表不存在: ${moduleId}`);
+    }
+    const tableName = meta.mainTable.tableName;
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
+    const versioned = this.isVersioned(meta);
+    const liveRow = (recordId !== undefined && recordId !== null)
+      ? (versioned
+          ? await this.resolveVersionRow(meta, recordId)
+          : await this.knex(tableName).where('id', recordId).first())
+      : null;
+    const base = baseline || {};
+    const prop = payload || {};
+
+    // 系统维护列 / 生命周期列不参与业务变更对比 (与前端表单 SYSTEM_COLUMNS 口径一致)
+    const systemColumns = versioned
+      ? ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at']
+      : ['id', 'created_at', 'updated_at'];
+    const fields = meta.mainTable.fields
+      .filter((f: any) => !systemColumns.includes(f.columnName))
+      .map((f: any) => {
+        const col = f.columnName;
+        const readable = this.permissionsService.hasReadPermission(roleCode, tableName, col, permMap);
+        const hasProp = Object.prototype.hasOwnProperty.call(prop, col);
+        const beforeRaw = base[col];
+        const afterRaw = hasProp ? prop[col] : beforeRaw;
+        const changed = readable && hasProp && !this.valuesEqual(beforeRaw, afterRaw);
+        const drifted = readable && hasProp && !!liveRow && !this.valuesEqual(liveRow[col], prop[col]);
+        return {
+          columnName: col,
+          label: f.label || col,
+          dataType: f.dataType,
+          before: readable ? this.displayValue(beforeRaw) : '***',
+          after: readable ? this.displayValue(afterRaw) : '***',
+          changed,
+          drifted,
+          masked: !readable,
+          proposed: hasProp,
+        };
+      });
+
+    // 解析目标单据可读业务单号 (如订单号 20240102003) 与表显示名，供审批页清晰标识「哪个单据的变更」
+    const bizFields = meta.mainTable.fields.filter((f: any) => !systemColumns.includes(f.columnName));
+    const noField =
+      bizFields.find((f: any) => /(_no|_code|_number|^no$|^code$|^number$)/i.test(f.columnName)) ||
+      bizFields.find((f: any) => f.dataType === 'STRING' && f.required) ||
+      bizFields.find((f: any) => f.dataType === 'STRING');
+    let targetDocNo: string | null = null;
+    if (noField && this.permissionsService.hasReadPermission(roleCode, tableName, noField.columnName, permMap)) {
+      const rawNo = liveRow?.[noField.columnName] ?? prop?.[noField.columnName] ?? base?.[noField.columnName];
+      if (rawNo !== null && rawNo !== undefined && rawNo !== '') targetDocNo = String(rawNo);
+    }
+
+    return {
+      moduleId,
+      moduleName: meta.name || moduleId,
+      targetEntity: tableName,
+      targetEntityLabel: meta.mainTable.tableNameLabel || tableName,
+      targetRecordId: recordId ?? null,
+      targetDocNo,
+      hasBaseline: !!baseline,
+      changedCount: fields.filter((f: any) => f.changed).length,
+      driftFields: fields.filter((f: any) => f.drifted).map((f: any) => f.columnName),
+      fields,
+    };
+  }
+
+  /** 宽松相等 (兼容数字/字符串/null 表示差异) */
+  private valuesEqual(a: any, b: any): boolean {
+    if (a === b) return true;
+    if (a === null || a === undefined || b === null || b === undefined) {
+      return (a ?? null) === (b ?? null);
+    }
+    return String(a) === String(b);
+  }
+
+  private displayValue(v: any): any {
+    return (v === null || v === undefined) ? '' : v;
+  }
+
+  async deleteModuleRecord(moduleId: string, id: number | string, auditCtx?: { operatorCode?: string | null; source?: string; refId?: string | null; label?: string | null }, jobId?: string) {
     const meta: any = await this.modulesService.getModuleMeta(moduleId);
     if (!meta) {
       throw new NotFoundException(`模块不存在: ${moduleId}`);
@@ -1078,18 +885,33 @@ export class EngineService {
       throw new BadRequestException(`模块主表未配置`);
     }
 
+    // 删除时保留版本→物理根的最小墓碑；与删除日志和业务删除同事务。
+    const versioned = this.isVersioned(meta);
+    if (versioned) {
+      await this.assertNoPendingSync(moduleId, id, jobId);
+      if (!jobId) await this.assertNoActiveWorkflow(moduleId, id);
+    }
+    const auditIdentity = versioned ? await this.changeLogService.resolveIdentity(auditCtx?.operatorCode ?? null) : null;
     const trx = await this.knex.transaction();
     try {
-      for (const subTable of meta.subTables) {
-        await trx(subTable.tableName).where(subTable.foreignKey, id).delete();
+      if (jobId && await trx('workflow_sync_effect').where('job_id', jobId).first()) { await trx.commit(); return true; }
+      const versions = versioned ? await trx(meta.mainTable.tableName).where('logical_id', id).select('id', 'version', 'status') : [];
+      if (versioned && !versions.length) throw new NotFoundException(`单据不存在: ${id}`);
+      const physicalIds: any[] = versioned ? versions.map((r: any) => r.id) : [id];
+      if (versioned) {
+        await trx('document_deleted_version').insert(versions.map((v: any) => ({
+          root_table: meta.mainTable.tableName, logical_id: id, version: v.version, root_id: v.id, status: v.status,
+        })));
+        await this.changeLogService.logDelete(meta, id, physicalIds, {
+          operatorCode: auditCtx?.operatorCode ?? null, source: auditCtx?.source ?? 'save',
+          refId: auditCtx?.refId ?? `DEL-${Date.now()}`, label: auditCtx?.label ?? '删除单据',
+        }, trx, auditIdentity);
       }
-
-      for (const rel of meta.relations) {
-        await trx(rel.junctionTable).where(rel.leftFk, id).delete();
-      }
-
-      await trx(meta.mainTable.tableName).where('id', id).delete();
-
+      for (const subTable of meta.subTables) await trx(subTable.tableName).whereIn(subTable.foreignKey, physicalIds).delete();
+      for (const rel of meta.relations) await trx(rel.junctionTable).whereIn(rel.leftFk, physicalIds).delete();
+      if (versioned) await trx(meta.mainTable.tableName).where('logical_id', id).delete();
+      else await trx(meta.mainTable.tableName).where('id', id).delete();
+      if (jobId) await trx('workflow_sync_effect').insert({ job_id: jobId, result: JSON.stringify({ deleted: true }) });
       await trx.commit();
       return true;
     } catch (e) {

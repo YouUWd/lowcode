@@ -19,10 +19,12 @@ import Sidebar from './components/layout/Sidebar.vue';
 import Header from './components/layout/Header.vue';
 import { fetchModules } from './store/modules';
 import { loadDatabaseSchema } from './store/metadata';
+import { loadIdentity } from './config/identity';
 import { appState } from './store/app';
 
 onMounted(() => {
   console.log('[App] Initializing modular stores...');
+  loadIdentity();
   fetchModules();
   loadDatabaseSchema();
 });
