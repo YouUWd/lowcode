@@ -1,4 +1,4 @@
-import { ref, computed, watch, toValue } from 'vue';
+import { ref, computed, watch, toValue, inject } from 'vue';
 import { workflowApi } from '../api/workflow';
 import { dataEngineApi } from '../api/dataEngine';
 import { appState, workflowUserToRoleMap } from '../store/app';
@@ -14,34 +14,35 @@ import { appState, workflowUserToRoleMap } from '../store/app';
  * @param recordIdSource ref | getter | number|string
  */
 export function useApprovalEdit(moduleIdSource, recordIdSource) {
+  const detailReads = inject('documentDetailReads', dataEngineApi);
   const approvalBusinessNo = ref(null);
   const pendingTasks = ref([]);
-  let metaModuleId = null;
-  let mainTableName = '';
-
-  const ensureMainTable = async (moduleId) => {
-    if (metaModuleId === moduleId && mainTableName) return mainTableName;
-    const meta = await dataEngineApi.getModuleMeta(moduleId);
-    mainTableName = meta?.mainTable?.tableName || '';
-    metaModuleId = moduleId;
-    return mainTableName;
-  };
+  let generation = 0;
 
   const load = async () => {
+    const current = ++generation;
     approvalBusinessNo.value = null;
     pendingTasks.value = [];
     const moduleId = toValue(moduleIdSource);
     const recordId = toValue(recordIdSource);
     if (!moduleId || recordId === null || recordId === undefined) return;
     try {
-      const entity = await ensureMainTable(moduleId);
+      const meta = await detailReads.getModuleMeta(moduleId);
+      if (current !== generation) return;
+      const entity = meta?.mainTable?.tableName;
       if (!entity) return;
-      const instances = await workflowApi.getInstances({
+      const instances = await (detailReads.getInstances || workflowApi.getInstances)({
         moduleId, targetEntity: entity, targetRecordId: String(recordId),
-      }) || [];
-      const inflight = instances.find(i => Number(i.macroStatus) === 1);
-      if (!inflight) return;
-      const tasks = await workflowApi.getTasks(inflight.businessNo) || [];
+      });
+      if (current !== generation) return;
+      if (!Array.isArray(instances)) throw new Error('流程实例响应无效');
+      const active = instances.filter(i => Number(i.macroStatus) === 1);
+      if (active.length !== 1 || !active[0].businessNo) return;
+      const inflight = active[0];
+      // 此接口校验待办对应可信审批链，不可用全景中的原始任务替代。
+      const tasks = await workflowApi.getTasks(inflight.businessNo);
+      if (current !== generation) return;
+      if (!Array.isArray(tasks)) throw new Error('待办响应无效');
       pendingTasks.value = tasks
         .filter(t => t.status === 'PENDING')
         .map(t => ({
@@ -53,7 +54,7 @@ export function useApprovalEdit(moduleIdSource, recordIdSource) {
         }));
       approvalBusinessNo.value = inflight.businessNo;
     } catch (e) {
-      console.warn('[useApprovalEdit] 加载审批上下文失败:', e);
+      if (current === generation) console.warn('[useApprovalEdit] 加载审批上下文失败:', e);
     }
   };
 
@@ -83,7 +84,7 @@ export function useApprovalEdit(moduleIdSource, recordIdSource) {
       () => appState.currentWorkflowRole, () => appState.currentWorkflowUser, () => appState.currentUser, () => appState.simulationMode,
     ],
     load,
-    { immediate: true }
+    { immediate: true, flush: 'sync' }
   );
 
   const returnedToSubmitter = computed(() => pendingTasks.value.some(t => Number(t.nodeId) === 0));

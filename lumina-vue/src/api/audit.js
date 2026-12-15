@@ -1,6 +1,12 @@
 import client from './client';
 
 export const auditApi = {
+  getDocumentLogs(moduleId, recordId, role, version = null) {
+    return client.get(`/document/${moduleId}/${recordId}/logs`, {
+      headers: { 'X-Role': role || 'viewer' },
+      params: version != null ? { version } : {},
+    });
+  },
   getUnresolvedCount(moduleId, recordId) {
     return client.get(`/audit/${moduleId}/${recordId}/unresolved-count`);
   },

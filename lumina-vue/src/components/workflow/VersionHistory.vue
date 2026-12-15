@@ -111,7 +111,7 @@ const load = async () => {
   loading.value = true;
   try {
     if (props.recordId !== null && props.recordId !== undefined) {
-      versions.value = await versionApi.listVersions(props.moduleId, props.recordId) || [];
+      versions.value = await versionApi.listVersions(props.moduleId, props.recordId, props.role) || [];
     } else {
       versions.value = [];
     }

@@ -53,7 +53,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue';
+import { ref, watch, onMounted, inject } from 'vue';
 import { RotateCw, User, Clock } from 'lucide-vue-next';
 import { auditApi } from '../../api/audit';
 import { workflowApi } from '../../api/workflow';
@@ -66,6 +66,8 @@ import { buildRelationIndex, loadRelationNames, relationOf, relationTargetId, re
 import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, batchDocSummary, physicalNameOf } from '../../utils/fieldLabel';
 import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
 import BeforeAfter from './BeforeAfter.vue';
+
+const sharedReads = inject('documentLogReads', null);
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -93,9 +95,9 @@ const load = async () => {
   loading.value = true;
   try {
     const [rows, meta, baseline] = await Promise.all([
-      auditApi.getLog(props.moduleId, props.recordId, props.role, props.version),
-      dataEngineApi.getModuleMeta(props.moduleId).catch(() => null),
-      auditApi.getBaseline(props.moduleId, props.recordId, props.role, props.version),
+      (sharedReads?.audit || auditApi).getLog(props.moduleId, props.recordId, props.role, props.version),
+      (sharedReads?.data || dataEngineApi).getModuleMeta(props.moduleId).catch(() => null),
+      (sharedReads?.audit || auditApi).getBaseline(props.moduleId, props.recordId, props.role, props.version),
     ]);
     if (generation !== loadGeneration) return;
     baselineComplete.value = baseline?.complete !== false;
@@ -105,9 +107,9 @@ const load = async () => {
     labels.value = buildLabelIndex(meta);
     // 关联 (N:M)：把「tag_id / order_tags#25 / 2」翻译成「标签 / 加急」，隐藏中间表物理行号
     const relIndex = buildRelationIndex(meta);
-    await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    await loadRelationNames(relIndex, (rt) => (sharedReads?.data || dataEngineApi).getRelationOptions(props.moduleId, rt, props.role));
     const refIndex = buildReferenceIndex(meta);
-    await loadReferenceNames(refIndex, (table) => dataEngineApi.getReferenceOptions(props.moduleId, table, props.role));
+    await loadReferenceNames(refIndex, (table) => (sharedReads?.data || dataEngineApi).getReferenceOptions(props.moduleId, table, props.role));
     if (generation !== loadGeneration) return;
     relations.value = relIndex;
     references.value = refIndex;
@@ -116,7 +118,7 @@ const load = async () => {
       .map(e => relIndex.has(e.tableName) && e.fieldName !== 'deleted' ? { ...e, beforeUnknown: false, changeType: 'add' } : e);
     // 快照接口失败时仍可查看操作流水，但不得使用当前配置猜历史名称。
     const logs = annotatedBase.some(e => e.tableName === rootTable.value && e.fieldName === 'status')
-      ? await workflowApi.getRecordLog(props.moduleId, props.recordId).catch(() => []) : [];
+      ? await (sharedReads?.workflow || workflowApi).getRecordLog(props.moduleId, props.recordId).catch(() => []) : [];
     if (generation !== loadGeneration) return;
     const annotated = attachAuditStatusRounds(annotatedBase, logs, rootTable.value);
     // 一级：以操作人分区 (operatorId 优先，其次操作人名，系统兜底)

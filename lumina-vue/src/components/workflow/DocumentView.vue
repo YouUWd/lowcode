@@ -201,7 +201,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, nextTick, provide } from 'vue';
 import {
   ArrowLeft, Calendar, UserCheck, FileText, Lock, Link,
   Check, X, ScrollText, Save, Send, Copy,
@@ -221,6 +221,7 @@ import { appState, workflowUserToRoleMap } from '../../store/app';
 import { getRoleLabel, getUserLabel } from '../../config/identity';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { docStatusBadgeClass } from '../../utils/docStatus';
+import { createDocumentDetailReads } from '../../utils/documentDetailReads';
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -228,6 +229,14 @@ const props = defineProps({
   activeRole: { type: String, default: 'viewer' },
 });
 const emit = defineEmits(['back', 'save-success', 'changed']);
+
+// 文档级只读快照。动作前、上下文变化或历史版本切换时立即失效；同步检查不缓存。
+const selectedVersionNo = ref(null);
+const detailContext = () => [props.moduleId, props.recordId, props.activeRole, appState.currentUserRole,
+  appState.currentUser, appState.currentWorkflowUser, appState.currentWorkflowRole, appState.simulationMode, appState.refreshTrigger];
+const detailReads = createDocumentDetailReads(detailContext, dataEngineApi, workflowApi);
+watch(detailContext, detailReads.invalidate, { flush: 'sync' });
+provide('documentDetailReads', detailReads);
 
 const { formatStatus } = useDocStatus(() => props.moduleId);
 
@@ -248,7 +257,6 @@ const configError = ref(false);
 const approvalError = ref(false);
 const noInstanceKnown = ref(false);
 let approvalGeneration = 0;
-const selectedVersionNo = ref(null);
 const handling = ref(false);
 const syncPending = ref([]);
 const syncLoading = ref(false);
@@ -282,12 +290,16 @@ const loadSync = async () => {
 const retrySync = async businessNo => {
   syncBusy.value = true;
   try {
+    detailReads.invalidate();
     await workflowApi.retrySync(businessNo, props.activeRole);
+    detailReads.invalidate();
     formKey.value++;
     await loadAll();
     appState.refreshTrigger++;
     notifySuccess('业务同步已恢复。');
   } catch (error) {
+    detailReads.invalidate();
+    appState.refreshTrigger++; // 失败也可能已在服务端部分提交，丢弃旧日志
     await loadSync();
     notifyError(error.response?.data?.message || error.message);
   } finally { syncBusy.value = false; }
@@ -409,9 +421,11 @@ const resubmit = async () => {
   handling.value = true;
   try {
     if (!await formRef.value.saveApprovalEdit()) return;
+    detailReads.invalidate();
     await workflowApi.resubmit(selectedBizNo.value, { taskId: submitterTask.value.id, userId: operator.value, operator: auditOperator.value });
+    detailReads.invalidate();
     await loadAll(); formKey.value++; appState.refreshTrigger++; notifySuccess('已重新提交，流程从第一步开始审批。'); emit('changed');
-  } catch (e) { await loadSync(); notifyError(e.response?.data?.message || e.message); }
+  } catch (e) { detailReads.invalidate(); appState.refreshTrigger++; await loadSync(); notifyError(e.response?.data?.message || e.message); }
   finally { handling.value = false; }
 };
 
@@ -448,9 +462,11 @@ const handleTask = async (task, action, comment, targetNodeId) => {
     if (operator.value !== userId || auditOperator.value !== auditUser || selectedVersionNo.value !== versionNo || props.recordId !== recordId || props.moduleId !== moduleId || viewingHistory.value) {
       throw new Error('操作身份或单据版本已变化，请核对后重新操作。');
     }
+    detailReads.invalidate();
     await workflowApi.handleTask(businessNo, {
       taskId: task.id, action, comment, targetNodeId, userId, operator: auditUser,
     });
+    detailReads.invalidate();
     await loadApproval();
     await loadVersions();
     formKey.value++;            // 重挂载表单：status 变化后重新计算锁定/可编辑
@@ -459,6 +475,8 @@ const handleTask = async (task, action, comment, targetNodeId) => {
     emit('changed');
     return true;
   } catch (e) {
+    detailReads.invalidate();
+    appState.refreshTrigger++;
     await loadSync();
     const detail = e.response?.data?.message || e.message;
     notifyError(saved ? `表单修改已保存；审批结果请核对：${detail}` : detail);
@@ -470,15 +488,23 @@ const handleTask = async (task, action, comment, targetNodeId) => {
 
 // ---------- 数据加载 ----------
 const loadMeta = async () => {
-  meta.value = await dataEngineApi.getModuleMeta(props.moduleId);
+  meta.value = await detailReads.getModuleMeta(props.moduleId);
   mainTableName.value = meta.value?.mainTable?.tableName || '';
 };
+let headerGeneration = 0;
 const loadHeaderRow = async () => {
+  const generation = ++headerGeneration;
   if (props.recordId === null || props.recordId === undefined) { mainRow.value = {}; return; }
   try {
-    const detail = await dataEngineApi.query(props.moduleId, { id: props.recordId }, props.activeRole);
-    mainRow.value = detail?.[mainTableName.value] || {};
-  } catch (e) { mainRow.value = {}; }
+    const payload = { id: props.recordId, with: [
+      ...(meta.value?.subTables || []).map(s => ({ tableName: s.tableName })),
+      ...(meta.value?.relations || []).map(r => ({ tableName: r.rightTable })),
+      ...(meta.value?.joinTables || []).map(j => ({ tableName: j.tableName })),
+    ] };
+    if (viewingHistory.value) payload.version = Number(selectedVersionNo.value);
+    const detail = await detailReads.query(props.moduleId, payload, props.activeRole);
+    if (generation === headerGeneration) mainRow.value = detail?.[mainTableName.value] || {};
+  } catch (e) { if (generation === headerGeneration) mainRow.value = {}; }
 };
 const loadApproval = async () => {
   const generation = ++approvalGeneration;
@@ -491,7 +517,8 @@ const loadApproval = async () => {
   selectedBizNo.value = '';
   panorama.value = null;
   try {
-    const found = await workflowApi.getInstances({ moduleId: props.moduleId, targetEntity: mainTableName.value, targetRecordId: String(props.recordId) }) || [];
+    const found = await detailReads.getInstances({ moduleId: props.moduleId, targetEntity: mainTableName.value, targetRecordId: String(props.recordId) });
+    if (!Array.isArray(found)) throw new Error('流程实例响应无效');
     if (generation !== approvalGeneration) return;
     instances.value = found;
     const version = selectedVersion.value;
@@ -515,7 +542,7 @@ const loadApproval = async () => {
 const loadVersions = async () => {
   if (props.recordId === null || props.recordId === undefined) { versions.value = []; selectedVersionNo.value = null; return; }
   try {
-    versions.value = await versionApi.listVersions(props.moduleId, props.recordId) || [];
+    versions.value = await versionApi.listVersions(props.moduleId, props.recordId, props.activeRole) || [];
     const cur = versions.value.find(v => v.isCurrent)?.versionNo ?? versions.value[0]?.versionNo ?? null;
     if (selectedVersionNo.value === null || !versions.value.some(v => Number(v.versionNo) === Number(selectedVersionNo.value))) {
       selectedVersionNo.value = cur;
@@ -526,7 +553,7 @@ const loadConfig = async () => {
   try { const v = await workflowApi.getConfig(props.moduleId); chainPreview.value = v?.nodes || []; configError.value = false; }
   catch { chainPreview.value = []; configError.value = true; }
 };
-const reloadApproval = async () => { await Promise.all([loadConfig(), loadApproval()]); };
+const reloadApproval = async () => { detailReads.invalidate(); await Promise.all([loadConfig(), loadApproval()]); };
 const loadAll = async () => {
   await loadMeta();
   await Promise.all([loadHeaderRow(), loadVersions(), loadSync(), loadConfig()]);
@@ -549,6 +576,7 @@ const onSubmitApproval = ({ mainTable, recordId, payload, isChange }) => {
 
 const startProcess = async ({ mainTable, recordId, payload, isChange }, reason) => {
   try {
+    detailReads.invalidate();
     await workflowApi.startProcess({
       moduleId: props.moduleId,
       targetEntity: mainTable,
@@ -558,6 +586,7 @@ const startProcess = async ({ mainTable, recordId, payload, isChange }, reason) 
       payload,
       submitterId: auditOperator.value,   // 提交人 = 数据中心当前人员 (审计统一)
     });
+    detailReads.invalidate();
     selectedVersionNo.value = null;
     formKey.value++;            // 重挂载表单：加载新生成的在途版本并退出变更模式
     await loadAll();
@@ -567,6 +596,8 @@ const startProcess = async ({ mainTable, recordId, payload, isChange }, reason) 
       : '已提交审批，审批通过后将自动写入业务表。');
     emit('changed');
   } catch (e) {
+    detailReads.invalidate();
+    appState.refreshTrigger++;
     await loadSync();
     notifyError(e.response?.data?.message || e.message);
   }
@@ -576,7 +607,9 @@ const startProcess = async ({ mainTable, recordId, payload, isChange }, reason) 
 const onSaveChangeDraft = async ({ recordId, payload }) => {
   drafting.value = true;
   try {
+    detailReads.invalidate();
     const res = await versionApi.saveChangeDraft(props.moduleId, recordId, payload, auditOperator.value, props.activeRole);
+    detailReads.invalidate();
     selectedVersionNo.value = null;
     formKey.value++;
     await loadAll();
@@ -584,6 +617,8 @@ const onSaveChangeDraft = async ({ recordId, payload }) => {
     notifySuccess(`已保存为等待提交 v${res?.versionNo ?? ''}，可继续编辑或提交审批。`);
     emit('changed');
   } catch (e) {
+    detailReads.invalidate();
+    appState.refreshTrigger++;
     notifyError(e.response?.data?.message || e.message);
   } finally {
     drafting.value = false;
@@ -614,7 +649,7 @@ watch(() => appState.refreshTrigger, async () => {
   await loadSync();
 });
 // 版本切换需重挂载表单 (DynamicForm 仅在加载时读取 version)；跳过初始 null→当前版本 的首次赋值，避免重复挂载。
-watch(selectedVersionNo, (nv, ov) => { if (ov !== null && nv !== ov) { formKey.value++; loadApproval(); } }, { flush: 'sync' });
+watch(selectedVersionNo, (nv, ov) => { if (ov !== null && nv !== ov) { detailReads.invalidate(); formKey.value++; loadHeaderRow(); loadApproval(); } }, { flush: 'sync' });
 
 onMounted(loadAll);
 </script>

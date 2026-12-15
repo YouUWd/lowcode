@@ -30,6 +30,7 @@
             >{{ t.label }}</button>
           </div>
           <div class="flex-1 overflow-y-auto p-5">
+            <div v-if="unresolvedError" class="mb-3 p-2 rounded-lg bg-amber-50 text-amber-800 text-xs">无法检查历史日志归属，请重试。</div>
             <div v-if="unresolvedCount" class="mb-3 p-2 rounded-lg bg-amber-50 text-amber-800 text-xs">有 {{ unresolvedCount }} 条历史日志无法确定所属版本，已保留但未显示，请核查后处理。</div>
             <AuditLog v-if="activeTab === 'ledger'" :moduleId="moduleId" :recordId="recordId" :version="version" :role="role" />
             <ApprovalNodeLog v-else-if="activeTab === 'node'" :moduleId="moduleId" :recordId="recordId" :version="version" :role="role" />
@@ -42,8 +43,14 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, provide, inject } from 'vue';
 import { auditApi } from '../../api/audit';
+import { workflowApi } from '../../api/workflow';
+import { versionApi } from '../../api/version';
+import { dataEngineApi } from '../../api/dataEngine';
+import { appState } from '../../store/app';
+import { createScopedReadCache } from '../../utils/scopedReadCache';
+import { loadDocumentLogBundle } from '../../utils/documentLogBundle';
 import { ScrollText, X } from 'lucide-vue-next';
 import AuditLog from './AuditLog.vue';
 import ApprovalNodeLog from './ApprovalNodeLog.vue';
@@ -70,15 +77,59 @@ const tabs = [
 ];
 const activeTab = ref('ledger');
 const unresolvedCount = ref(0);
+const unresolvedError = ref(false);
+// 抽屉范围缓存，仅共享只读调用；版本/角色/身份/数据刷新或开关变化即失效。
+const logContext = () => [props.modelValue, props.moduleId, props.recordId, props.version, props.role,
+  appState.currentUserRole, appState.currentUser, appState.currentWorkflowUser, appState.currentWorkflowRole, appState.simulationMode, appState.refreshTrigger];
+const cache = createScopedReadCache(logContext);
+const detailReads = inject('documentDetailReads', dataEngineApi);
+const memo = (prefix, api, names) => Object.fromEntries(names.map(name => [name, (...args) => cache.get(`${prefix}.${name}`, args, () => api[name](...args))]));
+// One role- and version-scoped request supplies the log tabs and their display lookups.
+const bundle = (moduleId, recordId, role, version) => cache.get('document.logs', [moduleId, recordId, role, version],
+  () => loadDocumentLogBundle({ audit: auditApi, data: detailReads, workflow: workflowApi }, moduleId, recordId, role, version));
+const currentBundle = () => bundle(props.moduleId, props.recordId, props.role, props.version);
+const optionalValue = (entry) => {
+  if (!entry?.ok) throw new Error('日志辅助信息不可用');
+  return entry.value;
+};
+provide('documentLogReads', {
+  audit: {
+    getLog: async (...args) => (await bundle(...args)).log,
+    getBaseline: async (...args) => (await bundle(...args)).baseline,
+  },
+  workflow: {
+    getRecordLog: async (moduleId, recordId) => {
+      if (moduleId !== props.moduleId || String(recordId) !== String(props.recordId)) return workflowApi.getRecordLog(moduleId, recordId);
+      return optionalValue((await currentBundle()).recordLog);
+    },
+    getInstances: (...args) => cache.get('workflow.getInstances', args, () => (detailReads.getInstances || workflowApi.getInstances)(...args)),
+  },
+  version: memo('version', versionApi, ['listVersions']),
+  data: {
+    getModuleMeta: (...args) => cache.get('data.getModuleMeta', args, () => detailReads.getModuleMeta(...args)),
+    getRelationOptions: async (moduleId, table, role) => {
+      if (moduleId !== props.moduleId || role !== props.role) return detailReads.getRelationOptions(moduleId, table, role);
+      return optionalValue((await currentBundle()).relations?.[table]);
+    },
+    getReferenceOptions: async (moduleId, table, role) => {
+      if (moduleId !== props.moduleId || role !== props.role) return detailReads.getReferenceOptions(moduleId, table, role);
+      return optionalValue((await currentBundle()).references?.[table]);
+    },
+  },
+});
+// 任何上下文变更立即失效，包含快速切换后又切回原值的情况。
+watch(logContext, () => cache.clear(), { flush: 'sync' });
+watch(() => props.modelValue, open => { if (!open) detailReads.invalidate?.(); }, { flush: 'sync' });
 let requestGeneration = 0;
-watch(() => [props.modelValue, props.moduleId, props.recordId], async () => {
+watch(() => [props.modelValue, props.moduleId, props.recordId, props.role, props.version, appState.refreshTrigger], async () => {
   const generation = ++requestGeneration;
   unresolvedCount.value = 0;
+  unresolvedError.value = false;
   if (!props.modelValue || !props.moduleId || props.recordId == null) return;
   try {
-    const result = await auditApi.getUnresolvedCount(props.moduleId, props.recordId);
-    if (generation === requestGeneration) unresolvedCount.value = Number(result?.count || 0);
-  } catch (e) { if (generation === requestGeneration) console.warn('[DocumentLogDrawer] 历史日志检查失败:', e); }
+    const result = await currentBundle();
+    if (generation === requestGeneration) { unresolvedCount.value = Number(result.unresolved?.count || 0); unresolvedError.value = !!result.unresolvedError; }
+  } catch (e) { if (generation === requestGeneration) { unresolvedError.value = true; console.warn('[DocumentLogDrawer] 历史日志检查失败:', e); } }
 }, { immediate: true });
 </script>
 

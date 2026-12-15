@@ -12,6 +12,7 @@ import { WorkflowModule } from './workflow/workflow.module';
 import { DiagramModule } from './diagram/diagram.module';
 import { IdentityModule } from './identity/identity.module';
 import { DataChangeLogModule } from './audit/data-change-log.module';
+import { DocumentDetailModule } from './document-detail/document-detail.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { DataChangeLogModule } from './audit/data-change-log.module';
     DiagramModule,
     IdentityModule,
     DataChangeLogModule,
+    DocumentDetailModule,
   ],
   controllers: [AppController],
   providers: [AppService],

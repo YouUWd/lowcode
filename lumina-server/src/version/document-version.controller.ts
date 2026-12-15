@@ -15,8 +15,9 @@ export class DocumentVersionController {
   async listVersions(
     @Param('moduleId') moduleId: string,
     @Param('recordId') recordId: string,
+    @Headers('x-role') role?: string,
   ) {
-    return this.versionService.listVersions(moduleId, recordId);
+    return this.versionService.listVersions(moduleId, recordId, role || 'viewer');
   }
 
   /** GET /api/document/:moduleId/:recordId/versions/:versionNo */

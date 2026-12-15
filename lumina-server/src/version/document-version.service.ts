@@ -3,6 +3,7 @@ import { Knex } from 'knex';
 import { EngineService } from '../engine/engine.service';
 import { ModulesService } from '../modules/modules.service';
 import { DataChangeLogService } from '../audit/data-change-log.service';
+import { PermissionsService } from '../permissions/permissions.service';
 
 /** 系统维护列 / 生命周期列：不随提案直接写入 */
 const SYSTEM_COLUMNS = ['id', 'logical_id', 'version', 'status', 'created_at', 'updated_at'];
@@ -30,6 +31,7 @@ export class DocumentVersionService {
     private readonly engineService: EngineService,
     private readonly modulesService: ModulesService,
     private readonly changeLog: DataChangeLogService,
+    private readonly permissionsService: PermissionsService,
   ) {}
 
   private async getMeta(moduleId: string) {
@@ -505,9 +507,10 @@ export class DocumentVersionService {
   }
 
   /** 版本列表：业务表全部版本行 + data_change_log 主表变更元数据 + 当前生效版本标记 */
-  async listVersions(moduleId: string, recordId: any) {
+  async listVersions(moduleId: string, recordId: any, roleCode = 'viewer') {
     const meta = await this.getMeta(moduleId);
     const entity = meta.mainTable.tableName;
+    const permMap = await this.permissionsService.getFieldPermissionsForRole(roleCode);
     const rows = await this.businessDb(entity)
       .where('logical_id', recordId).orderBy('version', 'desc')
       .select('id', 'version', 'status', 'created_at', 'updated_at');
@@ -531,7 +534,8 @@ export class DocumentVersionService {
 
     return rows.map((r: any) => {
       const entries = byPhysical.get(r.id) || [];
-      const nonStatus = entries.filter((e: any) => e.field_name !== 'status' && e.field_name !== 'deleted');
+      const nonStatus = entries.filter((e: any) => e.field_name !== 'status' && e.field_name !== 'deleted' &&
+        this.permissionsService.hasReadPermission(roleCode, e.table_name, e.field_name, permMap));
       const summary = nonStatus.map((e: any) => `${fieldLabel(e.field_name)}: ${this.fmtVal(e.new_value)}`).join('；');
       const isRestore = entries.some((e: any) => (e.label || '').startsWith('还原'));
       const submitRefs = [...new Set(entries.filter((e: any) => e.source === 'submit' && e.ref_id).map((e: any) => e.ref_id))];

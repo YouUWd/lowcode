@@ -18,12 +18,14 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue';
+import { ref, watch, onMounted, inject } from 'vue';
 import { RotateCw } from 'lucide-vue-next';
 import ApprovalTimelineEntry from './ApprovalTimelineEntry.vue';
 import { workflowApi } from '../../api/workflow';
 import { auditApi } from '../../api/audit';
 import { appState } from '../../store/app';
+
+const sharedReads = inject('documentLogReads', null);
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -42,8 +44,8 @@ const load = async () => {
   loading.value = true;
   try {
     const [rows, versionAudit] = await Promise.all([
-      workflowApi.getRecordLog(props.moduleId, props.recordId),
-      auditApi.getLog(props.moduleId, props.recordId, props.role, props.version),
+      (sharedReads?.workflow || workflowApi).getRecordLog(props.moduleId, props.recordId),
+      (sharedReads?.audit || auditApi).getLog(props.moduleId, props.recordId, props.role, props.version),
     ]);
     if (generation !== loadGeneration) return;
     const versionFlows = new Set((Array.isArray(versionAudit) ? versionAudit : [])

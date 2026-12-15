@@ -41,7 +41,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue';
+import { ref, watch, onMounted, inject } from 'vue';
 import { RotateCw } from 'lucide-vue-next';
 import ApprovalTimelineEntry from './ApprovalTimelineEntry.vue';
 import { auditApi } from '../../api/audit';
@@ -55,6 +55,8 @@ import { buildRelationIndex, loadRelationNames, relationOf, relationValueText } 
 import { buildLabelIndex, fieldLabelOf, recordContextChip, docContextChip, physicalNameOf } from '../../utils/fieldLabel';
 import { buildReferenceIndex, loadReferenceNames, referenceOf, referenceValueText } from '../../utils/referenceLog';
 import BeforeAfter from './BeforeAfter.vue';
+
+const sharedReads = inject('documentLogReads', null);
 
 const props = defineProps({
   moduleId: { type: String, required: true },
@@ -84,10 +86,10 @@ const load = async () => {
   loading.value = true;
   try {
     const [rows, nodeLog, meta, baseline] = await Promise.all([
-      auditApi.getLog(props.moduleId, props.recordId, props.role, props.version),
-      workflowApi.getRecordLog(props.moduleId, props.recordId),
-      dataEngineApi.getModuleMeta(props.moduleId),
-      auditApi.getBaseline(props.moduleId, props.recordId, props.role, props.version),
+      (sharedReads?.audit || auditApi).getLog(props.moduleId, props.recordId, props.role, props.version),
+      (sharedReads?.workflow || workflowApi).getRecordLog(props.moduleId, props.recordId),
+      (sharedReads?.data || dataEngineApi).getModuleMeta(props.moduleId),
+      (sharedReads?.audit || auditApi).getBaseline(props.moduleId, props.recordId, props.role, props.version),
     ]);
     if (generation !== loadGeneration) return;
     baselineComplete.value = baseline?.complete !== false;
@@ -99,9 +101,9 @@ const load = async () => {
     labels.value = buildLabelIndex(meta);
     // 关联 (N:M)：按「标签 + 目标名称」展示，并按目标 id (而非中间表物理行号) 归并净变更
     const relIndex = buildRelationIndex(meta);
-    await loadRelationNames(relIndex, (rt) => dataEngineApi.getRelationOptions(props.moduleId, rt, props.role));
+    await loadRelationNames(relIndex, (rt) => (sharedReads?.data || dataEngineApi).getRelationOptions(props.moduleId, rt, props.role));
     const refIndex = buildReferenceIndex(meta);
-    await loadReferenceNames(refIndex, (table) => dataEngineApi.getReferenceOptions(props.moduleId, table, props.role));
+    await loadReferenceNames(refIndex, (table) => (sharedReads?.data || dataEngineApi).getReferenceOptions(props.moduleId, table, props.role));
     if (generation !== loadGeneration) return;
     relations.value = relIndex;
     references.value = refIndex;
@@ -112,8 +114,8 @@ const load = async () => {
     const versioned = meta?.mainTable?.isVersioned === true || ['logical_id', 'version', 'status'].every(col => fields.some(f => f.columnName === col));
     if (versioned && list.every(e => e.source === 'save')) {
       const [versions, instances] = await Promise.all([
-        versionApi.listVersions(props.moduleId, props.recordId),
-        workflowApi.getInstances({ moduleId: props.moduleId, targetEntity: rootTable.value, targetRecordId: String(props.recordId) }),
+        (sharedReads?.version || versionApi).listVersions(props.moduleId, props.recordId, props.role),
+        (sharedReads?.workflow || workflowApi).getInstances({ moduleId: props.moduleId, targetEntity: rootTable.value, targetRecordId: String(props.recordId) }),
       ]);
       if (generation !== loadGeneration) return;
       if (!Array.isArray(versions) || !Array.isArray(instances)) throw new Error('版本或流程信息不完整');

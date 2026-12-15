@@ -844,7 +844,7 @@ export class WorkflowService {
       returnedToSubmitter: activeTasks.some(t => Number(t.node_id) === 0),
       targetEntity: instance.target_entity,
       targetRecordId: instance.target_record_id,
-      payload: safeJsonParse(instance.payload, {}),
+      // 业务提案只能通过按角色过滤的变更对比接口读取，不能直接暴露原始载荷。
       reason: instance.reason,
       nodes: orderedNodes.map(n => {
         const approvers = safeJsonParse(n.approvers, null);

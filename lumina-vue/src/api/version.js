@@ -2,8 +2,8 @@ import client from './client';
 
 export const versionApi = {
   /** 单据版本历史列表 */
-  listVersions(moduleId, recordId) {
-    return client.get(`/document/${moduleId}/${recordId}/versions`);
+  listVersions(moduleId, recordId, role = 'viewer') {
+    return client.get(`/document/${moduleId}/${recordId}/versions`, { headers: { 'X-Role': role } });
   },
 
   /** 版本详情 (引擎查询业务版本行，按角色脱敏 + patch) */

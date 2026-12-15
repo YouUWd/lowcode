@@ -65,16 +65,18 @@
             <template v-if="referenceFor(field.columnName)">
               <select
                 :value="formData[metaData.mainTable.tableName][field.columnName] ?? ''"
-                :disabled="!isFieldWritable(metaData.mainTable.tableName, field.columnName) || referenceLoading[referenceFor(field.columnName).tableName] || referenceErrors[referenceFor(field.columnName).tableName] || formData[metaData.mainTable.tableName][field.columnName] === '***'"
-                @change="selectReference(referenceFor(field.columnName), $event.target.value)"
+                :disabled="!isFieldWritable(metaData.mainTable.tableName, field.columnName) || formData[metaData.mainTable.tableName][field.columnName] === '***'"
+                @focus="ensureReferenceOptions(referenceFor(field.columnName), field.columnName)"
+                @pointerdown="ensureReferenceOptions(referenceFor(field.columnName), field.columnName)"
+                @change="onReferenceChange(referenceFor(field.columnName), $event)"
                 class="w-full px-3.5 py-2 bg-surface-container-lowest border border-outline-variant/60 rounded-xl text-sm focus:outline-none focus:border-primary disabled:opacity-50"
               >
                 <option value="">请选择{{ referenceFor(field.columnName).tableNameLabel || field.label }}</option>
-                <option v-if="referenceMissing(referenceFor(field.columnName))" :value="formData[metaData.mainTable.tableName][field.columnName]" disabled>当前关联不可用</option>
+                <option v-if="referenceMissing(referenceFor(field.columnName))" :value="formData[metaData.mainTable.tableName][field.columnName]" disabled>{{ selectedReferenceText(referenceFor(field.columnName)) }}</option>
                 <option v-for="option in referenceOptions[referenceFor(field.columnName).tableName] || []" :key="option[referenceFor(field.columnName).targetField]" :value="option[referenceFor(field.columnName).targetField]">{{ option[referenceFor(field.columnName).displayField] }}</option>
               </select>
-              <p v-if="referenceErrors[referenceFor(field.columnName).tableName]" class="text-xs text-error">关联选项加载失败，请重试</p>
-              <button v-if="referenceErrors[referenceFor(field.columnName).tableName]" type="button" class="text-xs text-primary" @click="loadReferenceOptions(referenceFor(field.columnName))">重新加载</button>
+              <p v-if="referenceLoading[referenceFor(field.columnName).tableName]" class="text-xs text-outline">正在加载关联选项…</p>
+              <p v-if="referenceErrors[referenceFor(field.columnName).tableName]" class="text-xs text-error">关联选项加载失败，请再次点击或聚焦重试。</p>
             </template>
             <!-- String Input -->
             <input 
@@ -208,29 +210,26 @@
         <h4 class="text-xs font-extrabold uppercase tracking-wider text-primary border-l-2 border-primary pl-2">
           {{ rel.rightTableLabel || rel.name }} 关联 (N:M 多对多)
         </h4>
-        <div class="flex flex-wrap gap-3 p-4 rounded-xl border border-outline-variant/20 bg-surface-container-low/40">
-          <div v-if="loadingRelationOptions[rel.rightTable]" class="text-xs text-outline flex items-center gap-1.5 py-1">
-            <RotateCw class="w-3.5 h-3.5 animate-spin" /> Loading tags...
-          </div>
-          <template v-else>
-            <label 
-              v-for="opt in relationOptions[rel.rightTable]" 
-              :key="opt.id"
-              class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl border transition-all cursor-pointer select-none"
-              :class="isRelationChecked(rel.rightTable, opt.id) 
-                ? 'bg-primary/10 border-primary text-primary font-medium' 
-                : 'bg-surface-container-lowest border-outline-variant/60 text-on-surface hover:border-outline'"
-            >
-              <input 
-                type="checkbox"
-                class="hidden"
-                :disabled="formLocked"
-                :checked="isRelationChecked(rel.rightTable, opt.id)"
-                @change="toggleRelation(rel.rightTable, opt)"
-              />
-              <span>{{ opt[rel.displayField || 'name'] }}</span>
-            </label>
-          </template>
+        <div class="flex flex-wrap gap-3 p-4 rounded-xl border border-outline-variant/20 bg-surface-container-low/40"
+          :tabindex="formLocked ? undefined : 0"
+          @pointerenter="ensureRelationOptions(rel.rightTable)"
+          @pointerdown="ensureRelationOptions(rel.rightTable)"
+          @focusin="ensureRelationOptions(rel.rightTable)">
+          <label
+            v-for="opt in visibleRelationOptions(rel)"
+            :key="opt.id"
+            class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl border transition-all cursor-pointer select-none"
+            :class="isRelationChecked(rel.rightTable, opt.id)
+              ? 'bg-primary/10 border-primary text-primary font-medium'
+              : 'bg-surface-container-lowest border-outline-variant/60 text-on-surface hover:border-outline'"
+          >
+            <input type="checkbox" class="sr-only" :disabled="formLocked"
+              :checked="isRelationChecked(rel.rightTable, opt.id)" @change="toggleRelation(rel.rightTable, opt)" />
+            <span>{{ opt[rel.displayField || 'name'] || '已选择' }}</span>
+          </label>
+          <span v-if="!visibleRelationOptions(rel).length && !loadingRelationOptions[rel.rightTable]" class="text-xs text-outline py-1">暂无已选关联</span>
+          <span v-if="loadingRelationOptions[rel.rightTable]" class="text-xs text-outline py-1">正在加载关联选项…</span>
+          <span v-if="relationOptionsError[rel.rightTable]" class="text-xs text-error py-1">关联选项加载失败，已选项未改变；再次点击或聚焦重试。</span>
         </div>
       </div>
 
@@ -262,7 +261,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, watch, inject } from 'vue';
 import { FileText, RotateCw, Plus, Trash2, Save, Link, Send, Lock, Copy } from 'lucide-vue-next';
 import InlineNotice from '../common/InlineNotice.vue';
 import { actionClass } from '../../utils/ui';
@@ -272,6 +271,7 @@ import client from '../../api/client';
 import { useDocStatus } from '../../composables/useDocStatus';
 import { useApprovalEdit } from '../../composables/useApprovalEdit';
 import { approvalEditDiff } from '../../utils/approvalEditDiff';
+import { mergeSelectedOptions, isCompleteRelationSelection } from '../../utils/lazyOptions';
 import { workflowApi } from '../../api/workflow';
 import { appState } from '../../store/app';
 
@@ -307,6 +307,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['save-success', 'cancel', 'submit-approval', 'save-change-draft']);
+const detailReads = inject('documentDetailReads', dataEngineApi);
 
 const isEditMode = computed(() => props.recordId !== null && props.recordId !== undefined);
 
@@ -319,9 +320,13 @@ const rolePermissions = ref([]); // Table fields bitmasks configured for this ro
 const formData = ref({});
 // 仅在成功读取工作版本后建立基线，避免把加载失败误认为无修改。
 let savedFormSnapshot = null;
+let loadedRelationTables = new Set();
 const relationOptions = reactive({}); // Available options for N:M relations
 const loadingRelationOptions = reactive({});
+const relationOptionsLoaded = reactive({});
+const relationOptionsError = reactive({});
 const referenceOptions = reactive({});
+const referenceLoaded = reactive({});
 const referenceLoading = reactive({});
 const referenceErrors = reactive({});
 let referenceRequestGeneration = 0;
@@ -460,19 +465,17 @@ const hasAnyWritableField = computed(() => {
 const loadMetadataAndPermissions = async () => {
   loadingMeta.value = true;
   savedFormSnapshot = null;
+  loadedRelationTables = new Set();
   changeMode.value = false; // 切换单据/模块/角色或重载时退出变更模式
   try {
     // 1. Load lowcode metadata
-    const metaRes = await dataEngineApi.getModuleMeta(props.moduleId);
+    const metaRes = await detailReads.getModuleMeta(props.moduleId);
     if (metaRes) {
       metaData.value = metaRes;
     }
 
     // 2. Load role bitmask permissions (审批中编辑取当前工作流角色，否则数据中心角色)
-    const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
-    if (permRes) {
-      rolePermissions.value = permRes;
-    }
+    await reloadPermissions();
 
     // Initialize formData schema
     const initialForm = {};
@@ -501,8 +504,6 @@ const loadMetadataAndPermissions = async () => {
     // Initialize N:M RELATION arrays (like tags)
     metaData.value.relations.forEach(r => {
       initialForm[r.rightTable] = [];
-      // Trigger lazy loading of available tag entities options
-      loadRelationOptions(r.rightTable);
     });
 
     formData.value = initialForm;
@@ -511,7 +512,6 @@ const loadMetadataAndPermissions = async () => {
     if (isEditMode.value) {
       await loadRecordDetails();
     }
-    await reloadReferenceOptions();
   } catch (err) {
     console.error('加载表单初始化数据失败:', err);
   } finally {
@@ -533,13 +533,20 @@ const clientGetPermissions = async (moduleId, roleCode) => {
 // 有效角色变化时只需刷新权限：若走完整 loadMetadataAndPermissions 会先把 formData 清空 (status→null)，
 // 使 docStatus→0、inFlight→false、effectiveRole 在 approvalRole 与 activeRole 之间来回翻转，
 // 进而反复触发本 watcher 造成「表单一直刷新」死循环 (审批在途单据 + 非 admin 数据中心角色时尤为明显)。
+let permissionRequestGeneration = 0;
 const reloadPermissions = async () => {
-  const permRes = await clientGetPermissions(props.moduleId, effectiveRole.value);
-  if (permRes) rolePermissions.value = permRes;
+  const generation = ++permissionRequestGeneration;
+  const moduleId = props.moduleId;
+  const role = effectiveRole.value;
+  rolePermissions.value = [];
+  const permRes = await clientGetPermissions(moduleId, role);
+  if (generation === permissionRequestGeneration && moduleId === props.moduleId && role === effectiveRole.value) rolePermissions.value = permRes || [];
 };
 
 // Load details of the single record
 const loadRecordDetails = async () => {
+  savedFormSnapshot = null;
+  loadedRelationTables = new Set();
   try {
     const payload = {
       id: props.recordId,
@@ -561,11 +568,17 @@ const loadRecordDetails = async () => {
     });
 
 
-    const res = await dataEngineApi.query(props.moduleId, payload, effectiveRole.value);
+    const res = await (detailReads.query || dataEngineApi.query)(props.moduleId, payload, effectiveRole.value);
+    const mainRow = res?.[metaData.value.mainTable?.tableName];
+    if (!mainRow || typeof mainRow !== 'object' || mainRow.id == null || mainRow.id === '***') {
+      throw new Error('单据记录或标识不可用');
+    }
     if (res) {
+      loadedRelationTables = new Set((metaData.value.relations || [])
+        .filter(rel => Array.isArray(res[rel.rightTable])).map(rel => rel.rightTable));
       // Merge values into formData
       Object.keys(res).forEach(key => {
-        formData.value[key] = res[key];
+        formData.value[key] = JSON.parse(JSON.stringify(res[key]));
       });
       savedFormSnapshot = JSON.parse(JSON.stringify(formData.value));
     }
@@ -579,6 +592,26 @@ const referenceFor = (column) => (metaData.value.joinTables || []).find(j => j.s
 const referenceMissing = (join) => {
   const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
   return value != null && value !== '' && !(referenceOptions[join.tableName] || []).some(o => String(o[join.targetField]) === String(value));
+};
+const selectedReferenceText = (join) => {
+  const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
+  if (value === '***') return '***';
+  if (value === null || value === undefined || value === '') return '未选择';
+  const row = formData.value[join.tableName];
+  const label = row?.[join.displayField];
+  return label === null || label === undefined || label === '' || label === '***' ? '当前关联不可用' : String(label);
+};
+const ensureReferenceOptions = (join, column) => {
+  if (!isFieldWritable(metaData.value.mainTable.tableName, column)) return;
+  if (!referenceLoaded[join.tableName] && !referenceLoading[join.tableName]) loadReferenceOptions(join);
+};
+const onReferenceChange = (join, event) => {
+  // 未取得完整候选项时不得把界面产生的空值覆盖当前关联。
+  if (!referenceLoaded[join.tableName]) {
+    event.target.value = formData.value[metaData.value.mainTable.tableName]?.[join.sourceField] ?? '';
+    return;
+  }
+  selectReference(join, event.target.value);
 };
 const referenceValue = (join, field) => {
   const value = formData.value[join.tableName]?.[field.columnName];
@@ -595,47 +628,71 @@ const loadReferenceOptions = async (join, generation = referenceRequestGeneratio
   referenceLoading[join.tableName] = true;
   referenceErrors[join.tableName] = false;
   try {
-    const result = await dataEngineApi.getReferenceOptions(props.moduleId, join.tableName, role);
+    const result = await detailReads.getReferenceOptions(props.moduleId, join.tableName, role);
     if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
-    referenceOptions[join.tableName] = Array.isArray(result) ? result : [];
+    if (!Array.isArray(result)) throw new Error('候选项响应无效');
+    referenceOptions[join.tableName] = result;
+    referenceLoaded[join.tableName] = true;
   } catch (e) {
     if (generation !== referenceRequestGeneration || role !== effectiveRole.value) return;
     referenceOptions[join.tableName] = [];
+    referenceLoaded[join.tableName] = false;
     referenceErrors[join.tableName] = true;
   } finally {
     if (generation === referenceRequestGeneration && role === effectiveRole.value) referenceLoading[join.tableName] = false;
   }
 };
-const reloadReferenceOptions = async () => {
-  const generation = ++referenceRequestGeneration;
+// 身份/单据/数据变化时丢弃候选快照；不改动业务主表和已选关联。
+const resetOptionState = (clearJoinData = false) => {
+  referenceRequestGeneration++;
   for (const join of metaData.value.joinTables || []) {
     referenceOptions[join.tableName] = [];
-    // 角色变化时不保留旧权限下的参考资料。
-    formData.value[join.tableName] = {};
+    referenceLoaded[join.tableName] = false;
+    referenceLoading[join.tableName] = false;
+    referenceErrors[join.tableName] = false;
+    if (clearJoinData) formData.value[join.tableName] = {};
   }
-  await Promise.all((metaData.value.joinTables || []).map(j => loadReferenceOptions(j, generation)));
-  if (generation !== referenceRequestGeneration) return;
-  for (const join of metaData.value.joinTables || []) {
-    const value = formData.value[metaData.value.mainTable?.tableName]?.[join.sourceField];
-    const row = (referenceOptions[join.tableName] || []).find(o => String(o[join.targetField]) === String(value));
-    if (row) formData.value[join.tableName] = { ...row };
+  for (const rel of metaData.value.relations || []) {
+    relationRequestGenerations.set(rel.rightTable, (relationRequestGenerations.get(rel.rightTable) || 0) + 1);
+    relationOptions[rel.rightTable] = [];
+    relationOptionsLoaded[rel.rightTable] = false;
+    relationOptionsError[rel.rightTable] = false;
+    loadingRelationOptions[rel.rightTable] = false;
   }
 };
 
 // Lazy load master list of N:M options (e.g. tag options list)
 // 通过模块关系候选项接口按元数据加载右表全集，不再硬编码模块/表名。
+const relationRequestGenerations = new Map();
 const loadRelationOptions = async (tableName) => {
+  const generation = (relationRequestGenerations.get(tableName) || 0) + 1;
+  relationRequestGenerations.set(tableName, generation);
+  const moduleId = props.moduleId;
+  const role = effectiveRole.value;
+  const current = () => relationRequestGenerations.get(tableName) === generation && moduleId === props.moduleId && role === effectiveRole.value;
+  relationOptionsError[tableName] = false;
   loadingRelationOptions[tableName] = true;
   try {
-    const res = await dataEngineApi.getRelationOptions(props.moduleId, tableName, effectiveRole.value);
-    relationOptions[tableName] = Array.isArray(res) ? res : [];
+    const res = await detailReads.getRelationOptions(moduleId, tableName, role);
+    if (!Array.isArray(res)) throw new Error('候选项响应无效');
+    if (current()) { relationOptions[tableName] = res; relationOptionsLoaded[tableName] = true; }
   } catch (err) {
-    console.warn(`加载关系选项失败 [${tableName}]:`, err);
-    relationOptions[tableName] = [];
+    if (current()) {
+      console.warn(`加载关系选项失败 [${tableName}]:`, err);
+      relationOptions[tableName] = [];
+      relationOptionsLoaded[tableName] = false;
+      relationOptionsError[tableName] = true;
+    }
   } finally {
-    loadingRelationOptions[tableName] = false;
+    if (current()) loadingRelationOptions[tableName] = false;
   }
 };
+
+const ensureRelationOptions = tableName => {
+  if (!formLocked.value && !relationOptionsLoaded[tableName] && !loadingRelationOptions[tableName]) loadRelationOptions(tableName);
+};
+
+const visibleRelationOptions = rel => mergeSelectedOptions(formData.value[rel.rightTable], relationOptionsLoaded[rel.rightTable] ? relationOptions[rel.rightTable] : [], 'id');
 
 // SubTables rows operations
 const addSubRow = (tableName) => {
@@ -751,6 +808,8 @@ const buildSavePayload = (data = formData.value) => {
 
   metaData.value.relations.forEach(rel => {
     const list = data[rel.rightTable] || [];
+    // 关联键不可读时不能用不完整集合覆盖后端关联。
+    if (!isCompleteRelationSelection(list, !isEditMode.value || loadedRelationTables.has(rel.rightTable))) return;
     payload[rel.rightTable] = list
       .filter(item => item && item.id !== undefined && item.id !== null)
       .map(item => ({ id: item.id }));
@@ -767,13 +826,14 @@ const buildProposalPayload = (data = formData.value) => {
   delete mainFields.id; // 逻辑 id 由后端按 recordId 定位，提案不携带
   const payload = { ...mainFields };
   editableSubTables.value.forEach(sub => { payload[sub.tableName] = full[sub.tableName] || []; });
-  metaData.value.relations.forEach(rel => { payload[rel.rightTable] = full[rel.rightTable] || []; });
+  metaData.value.relations.forEach(rel => { if (Object.hasOwn(full, rel.rightTable)) payload[rel.rightTable] = full[rel.rightTable]; });
   return payload;
 };
 
 // 保存变更草稿：冻结单据的变更副本落成 status=0 的草稿新版本，**不发起审批**。
 // 与「提交审批」拆分：可先反复保存草稿，确认无误后再单独提交。
 const saveChangeDraft = () => {
+  if (isEditMode.value && !savedFormSnapshot) { notifyError('单据尚未成功加载，无法保存，请刷新后重试。'); return; }
   if (!hasAnyWritableField.value) {
     notifyError('当前角色在本模块没有任何可写字段，无法保存。');
     return;
@@ -787,6 +847,7 @@ const saveChangeDraft = () => {
 
 // 提交变更审批：将当前编辑值作为提案 (不直接落库)，由后端捕获修改前基线，审批通过后回写
 const submitApproval = () => {
+  if (isEditMode.value && !savedFormSnapshot) { notifyError('单据尚未成功加载，无法提交，请刷新后重试。'); return; }
   if (!hasAnyWritableField.value) {
     notifyError('当前角色在本模块没有任何可写字段，无法提交变更。');
     return;
@@ -808,6 +869,7 @@ const submitApproval = () => {
 };
 
 const handleSubmit = async () => {
+  if (isEditMode.value && !savedFormSnapshot) { notifyError('单据尚未成功加载，无法保存，请刷新后重试。'); return; }
   if (!hasAnyWritableField.value) {
     notifyError('当前角色在本模块没有任何可写字段，无法提交保存。');
     return;
@@ -820,7 +882,9 @@ const handleSubmit = async () => {
   submitting.value = true;
   try {
     // Cascade Save (仅提交权限允许且非脱敏的字段)。X-Role=effectiveRole 鉴权；X-Operator=数据中心当前人员 审计
+    detailReads.invalidate?.();
     const res = await dataEngineApi.save(props.moduleId, buildSavePayload(), effectiveRole.value, appState.currentUser);
+    detailReads.invalidate?.();
     if (res !== undefined && res !== null) {
       // 保存 = 只更新表单内容：原地回读落库值，不重挂载表单、不发起审批、不改单据状态
       if (isEditMode.value) await loadRecordDetails();
@@ -831,6 +895,8 @@ const handleSubmit = async () => {
     }
   } catch (err) {
     // Show validation error returned by backend
+    detailReads.invalidate?.();
+    appState.refreshTrigger++; // 服务端可能已提交但响应丢失
     notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
   } finally {
     submitting.value = false;
@@ -840,6 +906,7 @@ const handleSubmit = async () => {
 // 审批中编辑保存：当前审批节点人员修改在途表单 → 更新提案 (工作版本行 + 实例 payload)，
 // 不推进节点、不离开表单，编辑后的值待下一节点审批人确认 (随后在审批面板「通过」流转)。
 const saveApprovalEdit = async ({ payload: providedPayload, quiet = false } = {}) => {
+  if (isEditMode.value && !savedFormSnapshot) { notifyError('单据尚未成功加载，无法保存，请刷新后重试。'); return false; }
   if (!hasAnyWritableField.value) {
     notifyError('当前身份在本模块没有任何可写字段，无法编辑。');
     return;
@@ -853,12 +920,16 @@ const saveApprovalEdit = async ({ payload: providedPayload, quiet = false } = {}
     const payload = providedPayload ?? buildProposalPayload();
     // userId=工作流身份 (鉴权/路由)；operator=数据中心当前人员 (审计/展示操作人)
     const routingUser = appState.simulationMode === 'user' ? appState.currentWorkflowUser : appState.currentWorkflowRole;
+    detailReads.invalidate?.();
     await workflowApi.updateProposal(approvalBusinessNo.value, payload, routingUser, undefined, appState.currentUser);
+    detailReads.invalidate?.();
     if (!quiet) notifySuccess('修改已保存，将待下一节点审批人确认。');
     await loadRecordDetails();   // 重载工作版本行 (含编辑后的值)
     appState.refreshTrigger++;   // 刷新审批面板 (变更对比) 与审批上下文
     return true;
   } catch (err) {
+    detailReads.invalidate?.();
+    appState.refreshTrigger++; // 服务端可能已提交但响应丢失
     notifyError(err.response?.data?.message || '保存失败，请检查填写内容。');
     return false;
   } finally {
@@ -967,10 +1038,12 @@ defineExpose({
 });
 
 watch(() => props.moduleId, () => {
+  resetOptionState();
   loadMetadataAndPermissions();
 });
 
 watch(() => props.recordId, () => {
+  resetOptionState();
   loadMetadataAndPermissions();
 });
 
@@ -978,8 +1051,10 @@ watch(() => props.recordId, () => {
 // 不能走完整 loadMetadataAndPermissions：它会清空 formData 使 effectiveRole 翻转，触发本 watcher 死循环。
 watch(effectiveRole, () => {
   reloadPermissions();
-  reloadReferenceOptions();
-});
+  resetOptionState(true);
+}, { flush: 'sync' });
+
+watch(() => appState.refreshTrigger, () => resetOptionState(), { flush: 'sync' });
 
 onMounted(() => {
   loadMetadataAndPermissions();

@@ -1,11 +1,11 @@
-import { computed, watch, toValue } from 'vue';
-import { chainConfigState, ensureChainNodes } from '../store/workflow';
+import { computed, toValue } from 'vue';
+import { chainConfigState } from '../store/workflow';
 import { formatDocStatus, docStatusBadgeClass, docStatusTone, chainNodeName } from '../utils/docStatus';
 
 /**
  * 单据状态规范化显示（参考 Order 模块审批链设计）。
  *
- * 传入模块 id（ref / getter / 普通值），自动加载并缓存该模块审批链节点，
+ * 传入模块 id（ref / getter / 普通值），不主动加载当前配置；
  * 未提供单据级快照时，在途状态显示步骤号而不猜测节点名。
  * 列表 / 版本历史 / 表单统一复用，消除各处重复的 formatStatus。
  *
@@ -13,12 +13,6 @@ import { formatDocStatus, docStatusBadgeClass, docStatusTone, chainNodeName } fr
  */
 export function useDocStatus(moduleIdSource) {
   const chainNodes = computed(() => chainConfigState.byModule[toValue(moduleIdSource)] || []);
-
-  watch(
-    () => toValue(moduleIdSource),
-    (m) => { if (m) ensureChainNodes(m); },
-    { immediate: true }
-  );
 
   return {
     chainNodes,

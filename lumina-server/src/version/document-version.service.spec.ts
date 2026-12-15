@@ -23,7 +23,7 @@ describe('版本明细复制与归属', () => {
     await db.raw('CREATE TABLE document_deleted_version (root_table TEXT, logical_id INTEGER, version INTEGER, root_id INTEGER, status INTEGER)');
     await db('orders').insert({ id: 1, logical_id: 1, version: 1, status: 99, amount: 10 });
     await db('items').insert([{ id: 1, logical_id: 1, order_id: 1, name: '相同' }, { id: 2, logical_id: 2, order_id: 1, name: '相同' }]);
-    service = new DocumentVersionService(db, db, { validateReferenceValues: jest.fn() } as any, {} as any, {} as any);
+    service = new DocumentVersionService(db, db, { validateReferenceValues: jest.fn() } as any, {} as any, {} as any, {} as any);
   });
   afterEach(async () => { await db.destroy(); });
 
